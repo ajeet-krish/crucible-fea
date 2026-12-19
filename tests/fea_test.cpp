@@ -3732,6 +3732,501 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
 }
 
 // ==========================================================================
+// CONTRACT REGRESSION TESTS (P0 correctness slice)
+// ==========================================================================
+
+static std::pair<int, std::string> run_cli_job_capture(const std::string& job_path,
+                                                       cli::CliOverrides ov = cli::CliOverrides{}) {
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int rc = 0;
+    try {
+        rc = cli::run_job_command(job_path, ov, false);
+    } catch (...) {
+        std::cout.rdbuf(old);
+        throw;
+    }
+    std::cout.rdbuf(old);
+    return {rc, ss.str()};
+}
+
+static std::string json_node_array(const std::vector<int>& ids) {
+    std::string s = "[";
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i) s += ",";
+        s += std::to_string(ids[i]);
+    }
+    s += "]";
+    return s;
+}
+
+TEST(H8ContractTest, StaticJobVerifiesAndUnsupportedAnalysesReject) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("h8_contract");
+    auto m = mesh::generate_structured_hex(1.0, 0.25, 0.1, 4, 2, 1);
+    m.dim = 3;
+    m.mat = Material::steel();
+    set_dimension(3);
+    postprocess::write_mesh_json((fs::path(dir) / "h8.json").string(), m);
+
+    std::vector<int> fixed, load;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 &&
+            std::abs(m.nodes[i].y - 0.25) < 1e-12 &&
+            std::abs(m.nodes[i].z) < 1e-12) load.push_back(i);
+    }
+    ASSERT_FALSE(fixed.empty());
+    ASSERT_FALSE(load.empty());
+
+    {
+        std::ofstream f(fs::path(dir) / "h8_static.json");
+        f << "{\"schema_version\":1,\"name\":\"h8_static\",\"mesh\":\"h8.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800},"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":"
+          << json_node_array(load) << ",\"components\":[0,0,-1000]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run_h8";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "h8_static.json").string(), ov);
+    EXPECT_EQ(rc, 0) << out;
+    json::Value jout = json::Value::parse(out);
+    EXPECT_EQ(jout.at("verdict").as_string(), "verified");
+    EXPECT_TRUE(jout.at("results").contains("max_von_mises_pa"));
+    EXPECT_TRUE(fs::exists(fs::path(dir) / "run_h8" / "result.json"));
+    EXPECT_TRUE(fs::exists(fs::path(dir) / "run_h8" / "stress.json"));
+
+    // H8 is supported for static only. Modal and thermal jobs must reject cleanly.
+    {
+        std::ofstream f(fs::path(dir) / "h8_modal.json");
+        f << "{\"schema_version\":1,\"name\":\"h8_modal\",\"mesh\":\"h8.json\","
+             "\"units\":\"SI\",\"analysis\":\"modal\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800},"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "}]}";
+    }
+    {
+        std::ofstream f(fs::path(dir) / "h8_thermal.json");
+        f << "{\"schema_version\":1,\"name\":\"h8_thermal\",\"mesh\":\"h8.json\","
+             "\"units\":\"SI\",\"analysis\":\"thermal\","
+             "\"material\":{\"k\":45,\"thickness\":0.01},"
+             "\"boundary_conditions\":[{\"type\":\"temperature\",\"nodes\":"
+          << json_node_array(fixed) << ",\"value\":300}]}";
+    }
+    for (const char* name : {"h8_modal.json", "h8_thermal.json"}) {
+        auto j = job::load_job((fs::path(dir) / name).string());
+        Mesh loaded = job::load_mesh(j);
+        try {
+            job::validate_job(j, loaded);
+            FAIL() << "expected validation rejection for " << name;
+        } catch (const job::JobException& e) {
+            EXPECT_EQ(e.failure.exit_code, 4) << name;
+            EXPECT_NE(e.failure.message.find("supports"), std::string::npos) << name;
+        }
+    }
+    fs::remove_all(dir);
+}
+
+TEST(Thermal2DTest, AssemblyIsDeterministicAcrossThreads) {
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 50, 10);
+    Material mat = Material::steel();
+    mat.k = 45.0;
+    std::vector<thermal::ThermalDirichletBC> dirichlet;
+    std::vector<thermal::ThermalNeumannBC> neumann;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) dirichlet.push_back({i, 300.0});
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12) neumann.push_back({i, 1.0e6});
+    }
+    auto solve_once = [&]() {
+        return thermal::solve_thermal(m.nodes, m.quad_elements, mat, mat.t,
+                                      dirichlet, neumann, {}, {}, true, 1e-10, 100000);
+    };
+    std::string reference_hash;
+    {
+        runtime::ScopedThreads st(1);
+        auto r = solve_once();
+        ASSERT_TRUE(r.success);
+        ASSERT_TRUE(r.cg_converged);
+        reference_hash = hashutil::field_hash(r.temperature);
+    }
+    for (int rep = 0; rep < 3; ++rep) {
+        runtime::ScopedThreads st(8);
+        auto r = solve_once();
+        ASSERT_TRUE(r.success);
+        ASSERT_TRUE(r.cg_converged);
+        EXPECT_EQ(hashutil::field_hash(r.temperature), reference_hash) << "repeat " << rep;
+    }
+}
+
+TEST(Thermal2DContractTest, LowFluxCgJobVerifies) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("thermal_lowflux");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 50, 10);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> hot, flux;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) hot.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12) flux.push_back(i);
+    }
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"thermal_lowflux\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"thermal\","
+             "\"material\":{\"k\":45,\"thickness\":0.01},"
+             "\"boundary_conditions\":[{\"type\":\"temperature\",\"nodes\":"
+          << json_node_array(hot) << ",\"value\":300},{\"type\":\"heat_flux\",\"nodes\":"
+          << json_node_array(flux) << ",\"value\":10}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":4},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "job.json").string(), ov);
+    EXPECT_EQ(rc, 0) << out;
+    json::Value rout = json::Value::parse(out);
+    EXPECT_EQ(rout.at("verdict").as_string(), "verified");
+    bool eq_pass = false;
+    for (const auto& c : rout.at("verification").at("checks").items()) {
+        if (c.at("id").as_string() == "equilibrium") eq_pass = (c.at("status").as_string() == "pass");
+    }
+    EXPECT_TRUE(eq_pass);
+    fs::remove_all(dir);
+}
+
+TEST(NonconvergenceContractTest, CgNonconvergenceIsVerificationFailure) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("cg_nonconv");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    int load_node = -1;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 && std::abs(m.nodes[i].y - 0.25) < 1e-12) load_node = i;
+    }
+    ASSERT_GE(load_node, 0);
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"cg_nonconv\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cg\",\"preconditioner\":\"jacobi\",\"cg_max_iter\":1,"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":["
+          << load_node << "],\"components\":[0,-100]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "job.json").string(), ov);
+    EXPECT_EQ(rc, 8) << out;
+    json::Value jout = json::Value::parse(out);
+    EXPECT_EQ(jout.at("status").as_string(), "error");
+    EXPECT_EQ(jout.at("error").at("code").as_string(), "verification_failed");
+    EXPECT_EQ(jout.at("verdict").as_string(), "failed");
+    json::Value res = json::Value::parse_file((fs::path(dir) / "run" / "result.json").string());
+    EXPECT_EQ(res.at("verdict").as_string(), "failed");
+    EXPECT_TRUE(res.contains("explanation"));
+    EXPECT_FALSE(res.contains("outputs") && !res.at("outputs").items().empty());
+    bool conv_failed = false;
+    for (const auto& c : res.at("verification").at("checks").items()) {
+        if (c.at("id").as_string() == "solver_convergence" && c.at("status").as_string() == "fail")
+            conv_failed = true;
+    }
+    EXPECT_TRUE(conv_failed);
+    fs::remove_all(dir);
+}
+
+TEST(NonconvergenceContractTest, ThermalCgNonconvergenceIsVerificationFailure) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("thermal_nonconv");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 50, 10);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> hot, flux;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) hot.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12) flux.push_back(i);
+    }
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"thermal_nonconv\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"thermal\","
+             "\"material\":{\"k\":45,\"thickness\":0.01},\"cg_max_iter\":1,"
+             "\"boundary_conditions\":[{\"type\":\"temperature\",\"nodes\":"
+          << json_node_array(hot) << ",\"value\":300},{\"type\":\"heat_flux\",\"nodes\":"
+          << json_node_array(flux) << ",\"value\":1e6}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "job.json").string(), ov);
+    EXPECT_EQ(rc, 8) << out;
+    json::Value jout = json::Value::parse(out);
+    EXPECT_EQ(jout.at("error").at("code").as_string(), "verification_failed");
+    json::Value res = json::Value::parse_file((fs::path(dir) / "run" / "result.json").string());
+    EXPECT_EQ(res.at("verdict").as_string(), "failed");
+    bool conv_failed = false;
+    for (const auto& c : res.at("verification").at("checks").items()) {
+        if (c.at("id").as_string() == "solver_convergence" && c.at("status").as_string() == "fail")
+            conv_failed = true;
+    }
+    EXPECT_TRUE(conv_failed);
+    fs::remove_all(dir);
+}
+
+TEST(JobSemanticsTest, ConvectionRequiresTInf) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("tinf");
+    auto write = [&](const std::string& path, const std::string& extra) {
+        std::ofstream f(path);
+        f << "{\"schema_version\":1,\"name\":\"tinf\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"thermal\","
+             "\"material\":{\"k\":45,\"thickness\":0.01},"
+             "\"boundary_conditions\":[{\"type\":\"temperature\",\"all\":true,\"value\":300},"
+             "{\"type\":\"convection\",\"set\":\"top\",\"h\":100" << extra << "}]}";
+    };
+    write((fs::path(dir) / "no_tinf.json").string(), "");
+    try {
+        (void)job::load_job((fs::path(dir) / "no_tinf.json").string());
+        FAIL() << "convection without T_inf must be rejected";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 3);
+        EXPECT_NE(e.failure.field.find("T_inf"), std::string::npos);
+    }
+    write((fs::path(dir) / "zero_tinf.json").string(), ",\"T_inf\":0");
+    try {
+        auto j = job::load_job((fs::path(dir) / "zero_tinf.json").string());
+        EXPECT_EQ(j.bcs.back().T_inf, 0.0);
+    } catch (const job::JobException& e) {
+        FAIL() << "explicit T_inf 0 must be accepted: " << e.what();
+    }
+    fs::remove_all(dir);
+}
+
+TEST(VerificationTest, ZeroLoadIsCaveated) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("noload");
+    job::Job j;
+    Mesh m;
+    fea::SolveResult res;
+    write_small_job_files(dir, j, m, res);
+    m.neumann.clear();
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    m.mat = Material::steel();
+    m.plane = PlaneType::STRESS;
+    res = fea::solve(m, cfg);
+    verify::ThresholdRequest tr;
+    auto b = verify::verify_static(j, m, res, res.solver_used, tr);
+    EXPECT_EQ(b.verdict, "usable_with_caveats");
+    bool no_load = false;
+    for (const auto& c : b.caveats) if (c.id == "no_load") no_load = true;
+    EXPECT_TRUE(no_load);
+    fs::remove_all(dir);
+}
+
+TEST(ResourceEstimateTest, ThermalEstimateAndSolverPolicy) {
+    // 3D T10 thermal at the g12 size that previously forced a failing CG path.
+    Mesh thermal;
+    thermal.dim = 3;
+    thermal.nodes.resize(31525);
+    thermal.tet10_elements.resize(20736);
+    auto test = resources::estimate_thermal_mesh(thermal);
+    EXPECT_EQ(test.dofs, 31525);
+    EXPECT_EQ(test.elements, 20736);
+    EXPECT_EQ(test.triplets, 20736LL * 100);
+    job::Job tj;
+    tj.analysis = "thermal";
+    tj.solver = LinearSolverType::AUTO;
+    tj.material = Material::steel();
+    tj.material.k = 45.0;
+    tj.material.t = 0.01;
+    tj.profile = runtime::Profile::BALANCED;
+    auto tp = job::plan_job(tj, thermal);
+    if (has_eigen_backend()) {
+        EXPECT_EQ(tp.solver, LinearSolverType::EIGEN_LDLT);
+    }
+    EXPECT_LT(tp.peak_bytes, 4096LL * 1024 * 1024);
+
+    // 2D thermal explicit eigen uses the scalar estimator and eigen plan.
+    Mesh q4;
+    q4.dim = 2;
+    q4.nodes.resize(561);
+    q4.quad_elements.resize(500);
+    job::Job qj;
+    qj.analysis = "thermal";
+    qj.solver = LinearSolverType::EIGEN_LDLT;
+    qj.material = Material::steel();
+    qj.material.k = 45.0;
+    qj.material.t = 0.01;
+    qj.profile = runtime::Profile::BALANCED;
+    auto qp = job::plan_job(qj, q4);
+    EXPECT_EQ(qp.solver, LinearSolverType::EIGEN_LDLT);
+    EXPECT_EQ(qp.est.dofs, 561);
+
+    // Auto static above 20k DOF prefers iterative CG; direct remains for small.
+    resources::Estimate big;
+    big.dofs = 30000;
+    big.triplets = 30000LL * 75;
+    big.nnz_est = big.triplets;
+    big.assembly_bytes = 300LL * 1024 * 1024;
+    big.csr_bytes = 30LL * 1024 * 1024;
+    big.cg_bytes = 5LL * 1024 * 1024;
+    big.eigen_ldlt_bytes = 500LL * 1024 * 1024;
+    EXPECT_EQ(resources::recommend_solver(big, true, 2LL * 1024 * 1024 * 1024),
+              LinearSolverType::CG);
+
+    resources::Estimate small;
+    small.dofs = 5000;
+    small.triplets = 5000LL * 20;
+    small.nnz_est = small.triplets;
+    small.eigen_ldlt_bytes = 50LL * 1024 * 1024;
+    EXPECT_EQ(resources::recommend_solver(small, true, 2LL * 1024 * 1024 * 1024),
+              LinearSolverType::EIGEN_LDLT);
+}
+
+TEST(SolverSelectionTest, PlanPreconditionerUsesSharedPolicy) {
+    using PT = preconditioners::PreconditionerType;
+    EXPECT_EQ(fea::auto_select_preconditioner_for(56133, 78.6), PT::IC0);
+    EXPECT_EQ(fea::auto_select_preconditioner_for(20000, 110.0), PT::BLOCK_JACOBI);
+    EXPECT_EQ(fea::auto_select_preconditioner_for(100, 5.0), PT::JACOBI);
+    EXPECT_EQ(fea::auto_select_preconditioner_for(3000, 10.0), PT::SSOR);
+
+    Mesh m;
+    m.dim = 3;
+    m.nodes.resize(18711);
+    m.tet10_elements.resize(12000);
+    job::Job j;
+    j.analysis = "static";
+    j.solver = LinearSolverType::CG;
+    j.prec = preconditioners::PreconditionerType::JACOBI;
+    j.profile = runtime::Profile::BALANCED;
+    j.material = Material::steel();
+    auto p = job::plan_job(j, m);
+    EXPECT_EQ(p.solver, LinearSolverType::CG);
+    EXPECT_EQ(p.prec, preconditioners::PreconditionerType::IC0);
+}
+
+TEST(ModalDiagnosticsTest, ReportsConvergenceAndChecksRigidModes) {
+    // Constrained 2D beam converges and reports real iterations.
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 12, 2);
+    m.mat = Material::steel();
+    m.plane = PlaneType::STRESS;
+    std::vector<int> fixed;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+            fixed.push_back(i);
+        }
+    }
+    auto K = fea::assemble(m, IntegrationType::SRI).to_csr();
+    auto modal = dynamics::modal_analysis(m, K, 3, 100, 1e-8);
+    EXPECT_TRUE(modal.converged);
+    EXPECT_GT(modal.iterations, 0);
+    EXPECT_LE(modal.iterations, 100);
+    ASSERT_EQ(modal.frequencies_hz.size(), 3u);
+    EXPECT_GT(modal.max_eigen_residual, 0.0);
+    EXPECT_TRUE(modal.eigen_residual_available);
+
+    job::Job j;
+    j.name = "modal_diag";
+    j.analysis = "modal";
+    j.material = m.mat;
+    job::BCSpec bc;
+    bc.type = "constraint";
+    bc.nodes = fixed;
+    bc.field = "job.boundary_conditions[0]";
+    j.bcs.push_back(bc);
+    verify::ThresholdRequest tr;
+    auto bundle = verify::verify_modal(j, m, modal.frequencies_hz, modal.mode_shapes,
+                                      3, modal.iterations, modal.converged,
+                                      modal.max_eigen_residual, modal.eigen_residual_available, tr);
+    EXPECT_EQ(bundle.verdict, "verified");
+    EXPECT_EQ(bundle.vv_pack, "vv-modal-v2");
+    bool rigid_pass = false, subspace_pass = false;
+    for (const auto& c : bundle.checks) {
+        if (c.id == "rigid_body_modes") rigid_pass = (c.status == "pass");
+        if (c.id == "subspace_convergence") subspace_pass = (c.status == "pass");
+    }
+    EXPECT_TRUE(rigid_pass);
+    EXPECT_TRUE(subspace_pass);
+
+    // Underconstrained model is caught by the rigid-body check even if the
+    // eigensolver returns near-zero frequencies.
+    std::vector<double> zero_freq = {0.0, 0.00025, 0.00034};
+    auto bad = verify::verify_modal(j, m, zero_freq,
+                                    std::vector<std::vector<double>>(3, std::vector<double>(m.num_dofs(), 0.0)),
+                                    3, 1, false, 1.0, true, tr);
+    EXPECT_EQ(bad.verdict, "failed");
+    bool rigid_fail = false, subspace_fail = false;
+    for (const auto& c : bad.checks) {
+        if (c.id == "rigid_body_modes" && c.status == "fail") rigid_fail = true;
+        if (c.id == "subspace_convergence" && c.status == "fail") subspace_fail = true;
+    }
+    EXPECT_TRUE(rigid_fail);
+    EXPECT_TRUE(subspace_fail);
+}
+
+TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("modal_cli");
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 12, 2);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+    }
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"modal_cli\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"modal\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"modal_modes\":2,\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "job.json").string(), ov);
+    EXPECT_EQ(rc, 0) << out;
+    json::Value jout = json::Value::parse(out);
+    EXPECT_EQ(jout.at("verdict").as_string(), "verified");
+    EXPECT_EQ(jout.at("vv_pack").as_string(), "vv-modal-v2");
+    EXPECT_GT(jout.at("solver").at("iterations").as_int(), 0);
+    EXPECT_GT(jout.at("solver").at("solve_time_ms").as_double(), 0.0);
+    EXPECT_TRUE(jout.at("solver").at("converged").as_bool());
+    bool has_rigid = false, has_subspace = false;
+    for (const auto& c : jout.at("verification").at("checks").items()) {
+        if (c.at("id").as_string() == "rigid_body_modes") has_rigid = true;
+        if (c.at("id").as_string() == "subspace_convergence") has_subspace = true;
+    }
+    EXPECT_TRUE(has_rigid);
+    EXPECT_TRUE(has_subspace);
+    fs::remove_all(dir);
+}
+
+// ==========================================================================
 // MAIN
 // ==========================================================================
 int main(int argc, char** argv) {

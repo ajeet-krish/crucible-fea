@@ -541,6 +541,8 @@ struct ModalResult {
     std::vector<double> frequencies_hz;        // f = omega / (2*pi)
     std::vector<std::vector<double>> mode_shapes;  // phi_i (displacement vectors)
     int num_modes;
+    int iterations = 0;
+    bool converged = false;
     double max_eigen_residual = 0.0;
     bool eigen_residual_available = false;
 };
@@ -786,8 +788,11 @@ inline ModalResult modal_analysis(
 
     std::vector<double> prev_evals(num_modes, 0.0);
     std::vector<double> eigenvalues(q, 0.0);
+    int iterations = 0;
+    bool converged = false;
 
     for (int iter = 0; iter < max_iterations; ++iter) {
+        iterations = iter + 1;
         // 1. Solve K_ff * Y_j = M_ff * X_j
         std::vector<std::vector<double>> Y(q, std::vector<double>(nfree, 0.0));
         for (int j = 0; j < q; ++j) {
@@ -852,6 +857,21 @@ inline ModalResult modal_analysis(
             }
         }
 
+        // Detect a rigid-body or near-zero mode early instead of iterating to
+        // the limit on an underconstrained model.
+        double emax = 0.0;
+        for (double ev : eigenvalues) emax = std::max(emax, ev);
+        bool near_zero = (num_modes > 0) && (emax <= 0.0);
+        if (!near_zero) {
+            for (int j = 0; j < num_modes; ++j) {
+                if (eigenvalues[j] <= 1e-10 * emax) {
+                    near_zero = true;
+                    break;
+                }
+            }
+        }
+        if (near_zero) break;
+
         // 5. Check convergence on lowest num_modes eigenvalues
         double max_rel_diff = 0.0;
         if (iter > 0) {
@@ -861,6 +881,7 @@ inline ModalResult modal_analysis(
             }
             if (max_rel_diff < tolerance) {
                 std::cout << "  Subspace iteration converged in " << iter + 1 << " iterations" << std::endl;
+                converged = true;
                 break;
             }
         }
@@ -869,6 +890,8 @@ inline ModalResult modal_analysis(
 
     ModalResult result;
     result.num_modes = num_modes;
+    result.iterations = iterations;
+    result.converged = converged;
     result.natural_frequencies.resize(num_modes);
     result.frequencies_hz.resize(num_modes);
     result.mode_shapes.assign(num_modes, std::vector<double>(ndof, 0.0));

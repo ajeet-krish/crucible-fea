@@ -185,11 +185,30 @@ inline COOMatrix assemble_thermal(
     int ndof = static_cast<int>(nodes.size());  // 1 DOF per node
     COOMatrix K(ndof, ndof);
 
+    struct Entry {
+        int row;
+        int col;
+        double val;
+    };
+#ifdef _OPENMP
+    const int nt = std::max(1, omp_get_max_threads());
+#else
+    const int nt = 1;
+#endif
+    std::vector<std::vector<Entry>> bufs(static_cast<size_t>(nt));
+    const size_t per_thread = quad_elements.size() * 16 / static_cast<size_t>(nt) + 16;
+    for (auto& b : bufs) b.reserve(per_thread);
+
     #pragma omp parallel
     {
-        COOMatrix K_local(ndof, ndof);
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        auto& buf = bufs[static_cast<size_t>(tid)];
 
-        #pragma omp for nowait
+        #pragma omp for schedule(static) nowait
         for (int e = 0; e < static_cast<int>(quad_elements.size()); ++e) {
             const auto& elem = quad_elements[e];
             std::array<Node, 4> elem_nodes;
@@ -202,16 +221,18 @@ inline COOMatrix assemble_thermal(
 
             for (int i = 0; i < 4; ++i) {
                 for (int j = 0; j < 4; ++j) {
-                    K_local.add(dof_idx[i], dof_idx[j], Ke[i][j]);
+                    buf.push_back({dof_idx[i], dof_idx[j], Ke[i][j]});
                 }
             }
         }
+    }
 
-        #pragma omp critical
-        {
-            for (size_t i = 0; i < K_local.val.size(); ++i) {
-                K.add(K_local.row[i], K_local.col[i], K_local.val[i]);
-            }
+    // Merge in thread order. With static element scheduling this preserves
+    // element order for any thread count, so later CSR compression sums
+    // duplicates deterministically.
+    for (const auto& buf : bufs) {
+        for (const auto& e : buf) {
+            K.add(e.row, e.col, e.val);
         }
     }
 
@@ -290,7 +311,8 @@ inline ThermalResult solve_thermal(
     const std::vector<double>& heat_generation,  // volumetric heat source Q (W/m3) per element
     bool use_cg = true,
     double cg_tolerance = 1.0e-10,
-    int cg_max_iter = 100000) {
+    int cg_max_iter = 100000,
+    LinearSolverType solver = LinearSolverType::AUTO) {
 
     ThermalResult result;
     auto t_start = std::chrono::high_resolution_clock::now();
@@ -354,29 +376,60 @@ inline ThermalResult solve_thermal(
         }
     }
 
-    // Apply Dirichlet BCs (penalty method with adaptive penalty)
-    double penalty = compute_thermal_penalty(K_coo);
-    apply_thermal_dirichlet(K_coo, f, dirichlet_bcs, penalty);
-
-    // Convert to CSR
+    // Convert to CSR, then apply exact symmetric Dirichlet elimination so
+    // verification residuals are measured on the solved free-DOF system
+    // without penalty terms dominating the load norm.
     auto K_csr = K_coo.to_csr();
+    std::vector<bool> constrained(static_cast<size_t>(ndof), false);
+    std::vector<double> prescribed(static_cast<size_t>(ndof), 0.0);
+    for (const auto& bc : dirichlet_bcs) {
+        if (bc.node >= 0 && bc.node < ndof) {
+            constrained[static_cast<size_t>(bc.node)] = true;
+            prescribed[static_cast<size_t>(bc.node)] = bc.value;
+        }
+    }
+    for (int i = 0; i < ndof; ++i) {
+        if (constrained[static_cast<size_t>(i)]) {
+            for (int k = K_csr.row_ptr[i]; k < K_csr.row_ptr[i + 1]; ++k) {
+                K_csr.values[k] = (K_csr.col_ind[k] == i) ? 1.0 : 0.0;
+            }
+            f[i] = prescribed[static_cast<size_t>(i)];
+        } else {
+            for (int k = K_csr.row_ptr[i]; k < K_csr.row_ptr[i + 1]; ++k) {
+                int j = K_csr.col_ind[k];
+                if (j >= 0 && j < ndof && constrained[static_cast<size_t>(j)]) {
+                    f[i] -= K_csr.values[k] * prescribed[static_cast<size_t>(j)];
+                    K_csr.values[k] = 0.0;
+                }
+            }
+        }
+    }
+
+    LinearSolverType chosen = solver;
+    if (chosen == LinearSolverType::AUTO) {
+        chosen = (use_cg && ndof > 500) ? LinearSolverType::CG
+                                        : LinearSolverType::CHOLESKY_DENSE;
+    }
 
     // Solve
     std::vector<double> T;
-    int num_nodes = static_cast<int>(nodes.size());
-    if (use_cg && num_nodes > 500) {
+    if (chosen == LinearSolverType::EIGEN_LDLT) {
+        T = solve_eigen_ldlt(K_csr, f);
+        result.cg_iterations = 0;
+        result.cg_converged = true;
+    } else if (chosen == LinearSolverType::CG) {
         CGSolver cg(cg_max_iter, cg_tolerance);
         auto cg_result = cg.solve(K_csr, f);
         T = cg_result.x;
         result.cg_iterations = cg_result.iterations;
         result.cg_converged = cg_result.converged;
     } else {
-        // For small problems, use Cholesky
         auto K_dense = DenseMatrix::from_csr(K_csr);
         CholeskySolver cholesky;
         cholesky.factor(K_dense);
         T = cholesky.solve(f);
-        result.cg_converged = true;  // Cholesky always converges
+        result.cg_iterations = 0;
+        result.cg_converged = true;
     }
 
     result.temperature = T;

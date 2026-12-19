@@ -50,7 +50,7 @@ loosening solver-owned thresholds is rejected.
 Selectors use physical group names listed by `inspect`, explicit `nodes`, or
 `"all": true`. 3D T10 pressure and traction use triangular surface sets. 2D
 meshes use `force`; thermal uses `temperature`, `heat_flux` (2D),
-`surface_flux` and `convection` (3D). Report and result state `maturity`,
+`surface_flux` and `convection` (3D, `T_inf` required). Report and result state `maturity`,
 `vv_pack` and `fields_hash`; keep the run directory with `result.json` and
 `report.html` as the deliverable.
 
@@ -77,9 +77,9 @@ the server (no orphan child, no partial published output).
 | 3 | `schema_error` | fix JSON syntax, unknown keys or wrong types |
 | 4 | `validation_error` or `not_supported` | use the hint: available sets, supported elements, analysis limits, threshold bounds |
 | 5 | `resource_error` | lower mesh size, use `cg`/`ic0`, raise budget, or set `force` only if intentional |
-| 6 | `solver_error` | check constraints, material, mesh quality, CG convergence |
+| 6 | `solver_error` | check constraints, material, mesh quality or singular matrix |
 | 7 | `io_error` or `output_exists` | fix paths or choose a new output directory |
-| 8 | `verification_failed` | mandatory check failed; read `verification.checks` remedies and `result_json`; do not claim a verified result |
+| 8 | `verification_failed` | mandatory check failed, including iterative nonconvergence; read `verification.checks` remedies and `result_json`; do not claim a verified result |
 
 If the job or mesh changed after the run, `result` and `report` flag drift
 instead of presenting a stale result as current.

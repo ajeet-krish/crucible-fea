@@ -482,7 +482,13 @@ inline Node stress_element_centroid(const Mesh& m, int idx) {
         int ids[3] = {e[0], e[1], e[2]};
         return avg_nodes(ids, 3);
     }
-    off += m.num_tris() + m.num_hexes();
+    off += m.num_tris();
+    if (idx < off + m.num_hexes()) {
+        const auto& e = m.hex_elements[static_cast<size_t>(idx - off)];
+        int ids[8] = {e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]};
+        return avg_nodes(ids, 8);
+    }
+    off += m.num_hexes();
     if (idx < off + m.num_tets()) {
         const auto& e = m.tet_elements[static_cast<size_t>(idx - off)];
         int ids[4] = {e[0], e[1], e[2], e[3]};
@@ -684,13 +690,9 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     fea::SolverConfig cfg = job::solver_config_for(j);
                     cfg.verbose = false;
                     cfg.solver = plan.solver;
+                    cfg.prec = plan.prec;
                     auto res = fea::solve(m, cfg);
                     const bool is_cg = (res.solver_used == LinearSolverType::CG);
-                    if (is_cg && !res.cg_converged) {
-                        job::fail(6, "solver_error", "solver",
-                                  "CG did not converge within " + std::to_string(j.cg_max_iter) + " iterations",
-                                  "try preconditioner ssor/ic0/block, loosen cg_tol, increase cg_max_iter, or pick the eigen solver");
-                    }
                     solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
                     solver_obj.set("used", json::Value::string(resources::solver_name(res.solver_used)));
                     solver_obj.set("preconditioner", json::Value::string(
@@ -777,14 +779,17 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                                                             res.displacement, res.stresses));
                     }
                 } else if (j.analysis == "modal") {
+                    const auto modal_t0 = std::chrono::steady_clock::now();
                     auto K_csr = fea::assemble(m, j.integration).to_csr();
                     auto modal = dynamics::modal_analysis(m, K_csr, j.modal_modes, 100, 1e-8);
+                    const double modal_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - modal_t0).count();
                     solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
-                    solver_obj.set("used", json::Value::string(plan.has_eigen ? "eigen" : "cg"));
+                    solver_obj.set("used", json::Value::string(resources::solver_name(plan.solver)));
                     solver_obj.set("preconditioner", json::Value::string("n/a (subspace iteration)"));
-                    solver_obj.set("iterations", json::Value::number(0));
-                    solver_obj.set("converged", json::Value::boolean(true));
-                    solver_obj.set("solve_time_ms", json::Value::number(0.0));
+                    solver_obj.set("iterations", json::Value::number(modal.iterations));
+                    solver_obj.set("converged", json::Value::boolean(modal.converged));
+                    solver_obj.set("solve_time_ms", json::Value::number(modal_ms));
 
                     results.set("num_modes", json::Value::number(modal.num_modes));
                     json::Value freqs = json::Value::array();
@@ -799,7 +804,8 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     }
 
                     bundle = verify::verify_modal(j, m, modal.frequencies_hz, modal.mode_shapes,
-                                                  j.modal_modes, modal.max_eigen_residual,
+                                                  j.modal_modes, modal.iterations, modal.converged,
+                                                  modal.max_eigen_residual,
                                                   modal.eigen_residual_available, tr);
                     bundle.maturity = maturity;
                     if (maturity == "experimental") {
@@ -833,18 +839,13 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         auto res = thermal::solve_thermal(
                             m.nodes, m.quad_elements, m.mat, m.mat.t,
                             thermal_bcs.dirichlet, thermal_bcs.neumann_2d, {},
-                            heat_gen, use_cg, j.cg_tol, j.cg_max_iter);
+                            heat_gen, use_cg, j.cg_tol, j.cg_max_iter, plan.solver);
                         if (!res.success) {
                             job::fail(6, "solver_error", "solver",
                                       "thermal solve failed: " + res.error_message,
                                       "check temperature constraints and material k");
                         }
                         const bool cg_ok = use_cg ? res.cg_converged : true;
-                        if (use_cg && !res.cg_converged) {
-                            job::fail(6, "solver_error", "solver",
-                                      "thermal CG did not converge within " + std::to_string(j.cg_max_iter) + " iterations",
-                                      "use the eigen solver, raise cg_max_iter or refine the mesh");
-                        }
                         double tmin = 0, tmax = 0;
                         int imin = -1, imax = -1;
                         for (size_t i = 0; i < res.temperature.size(); ++i) {
@@ -870,7 +871,7 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         add_temp_ext("max_temperature", imax, tmax);
                         results.set("extremes", std::move(ext));
                         solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
-                        solver_obj.set("used", json::Value::string(use_cg ? "cg" : "cholesky"));
+                        solver_obj.set("used", json::Value::string(resources::solver_name(plan.solver)));
                         solver_obj.set("preconditioner", json::Value::string("jacobi"));
                         solver_obj.set("iterations", json::Value::number(res.cg_iterations));
                         solver_obj.set("converged", json::Value::boolean(cg_ok));
@@ -922,11 +923,11 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         auto res = thermal_3d::solve_thermal_3d(
                             m, thermal_bcs.dirichlet, thermal_bcs.flux_3d,
                             thermal_bcs.convection_3d, j.heat_source, tcfg);
-                        if (!res.success) {
+                        const bool use_cg = (plan.solver == LinearSolverType::CG);
+                        if (!res.success && !use_cg) {
                             job::fail(6, "solver_error", "solver", "thermal 3D solve failed",
                                       "check temperature constraints and material k");
                         }
-                        const bool use_cg = (plan.solver == LinearSolverType::CG);
                         const bool cg_ok = use_cg ? res.success : true;
                         double tmin = 0, tmax = 0;
                         int imin = -1, imax = -1;

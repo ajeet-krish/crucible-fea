@@ -34,25 +34,25 @@ struct Estimate {
     long long eigen_ldlt_bytes = 0;
     double eigen_fill_ratio = 0.0;
 
+    long long solver_workspace_bytes(LinearSolverType solver) const {
+        switch (solver) {
+            case LinearSolverType::CHOLESKY_DENSE:
+                return dense_cholesky_bytes;
+            case LinearSolverType::EIGEN_LDLT:
+                return eigen_ldlt_bytes;
+            case LinearSolverType::CG:
+            case LinearSolverType::AUTO:
+            default:
+                return cg_bytes;
+        }
+    }
+
     long long peak_bytes(LinearSolverType solver, int threads = 1) const {
         (void)threads;
         // Assembly buffers and solver workspace do not coexist with the
         // element matrices; peak is the larger of the two phases.
         long long assembly_phase = assembly_bytes + csr_bytes;
-        long long solver_workspace = 0;
-        switch (solver) {
-            case LinearSolverType::CHOLESKY_DENSE:
-                solver_workspace = dense_cholesky_bytes;
-                break;
-            case LinearSolverType::EIGEN_LDLT:
-                solver_workspace = eigen_ldlt_bytes;
-                break;
-            case LinearSolverType::CG:
-            case LinearSolverType::AUTO:
-            default:
-                solver_workspace = cg_bytes;
-                break;
-        }
+        long long solver_workspace = solver_workspace_bytes(solver);
         long long solve_phase = csr_bytes + solver_workspace;
         return BASE_PROCESS_BYTES + std::max(assembly_phase, solve_phase);
     }
@@ -129,6 +129,38 @@ inline Estimate estimate_mesh(const Mesh& m) {
     return e;
 }
 
+// Thermal problems have one DOF per node. Estimate memory from the scalar
+// thermal matrix, not from the structural 2 or 3 DOF per node model.
+inline Estimate estimate_thermal_mesh(const Mesh& m) {
+    Estimate e;
+    e.nodes = m.num_nodes();
+    e.dofs = static_cast<long long>(m.num_nodes());
+    long long max_cols = 0;
+    if (m.num_quads() > 0) {
+        e.elements += m.num_quads();
+        e.triplets += static_cast<long long>(m.num_quads()) * 16;
+        max_cols = std::max(max_cols, 10LL);
+    }
+    if (m.num_tet10s() > 0) {
+        e.elements += m.num_tet10s();
+        e.triplets += static_cast<long long>(m.num_tet10s()) * 100;
+        max_cols = std::max(max_cols, 45LL);
+    }
+    e.nnz_est = std::min(e.triplets, e.dofs * std::max(1LL, max_cols));
+    if (e.dofs == 0) {
+        return e;
+    }
+    e.assembly_bytes = static_cast<long long>(1.25 * 48.0 * static_cast<double>(e.triplets));
+    e.csr_bytes = e.nnz_est * 12 + (e.dofs + 1) * 4 + 64;
+    e.cg_bytes = e.dofs * 64 + e.nnz_est * 16 + 4096;
+    e.dense_cholesky_bytes = 16LL * e.dofs * e.dofs + e.dofs * 64;
+    e.eigen_fill_ratio = 6.0 + 0.0006 * static_cast<double>(e.dofs);
+    const double fill_entries = static_cast<double>(e.nnz_est) * e.eigen_fill_ratio;
+    e.eigen_ldlt_bytes = static_cast<long long>(fill_entries * 16.0) +
+                         e.dofs * 128 + 8LL * 1024 * 1024;
+    return e;
+}
+
 inline const char* solver_name(LinearSolverType s) {
     switch (s) {
         case LinearSolverType::AUTO: return "auto";
@@ -143,6 +175,12 @@ inline LinearSolverType recommend_solver(const Estimate& e, bool has_eigen,
                                          long long budget_bytes) {
     if (e.dofs <= 2000 && e.peak_bytes(LinearSolverType::CHOLESKY_DENSE) <= budget_bytes) {
         return LinearSolverType::CHOLESKY_DENSE;
+    }
+    // Measured on T10 30k to 95k: CG with IC(0) is faster than single-thread
+    // direct factorization when both fit. Keep direct fallback for smaller
+    // models where factor setup is cheap and robustness matters most.
+    if (e.dofs >= 20000) {
+        return LinearSolverType::CG;
     }
     if (has_eigen && e.peak_bytes(LinearSolverType::EIGEN_LDLT) <= budget_bytes) {
         return LinearSolverType::EIGEN_LDLT;

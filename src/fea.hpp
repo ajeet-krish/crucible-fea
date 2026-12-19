@@ -458,24 +458,25 @@ struct SolveResult {
     long long estimated_dofs = 0;
 };
 
+// Shared auto preconditioner policy used by plan and solve.
+// Measured on 3D T10: IC(0) needed 568 and 965 iterations at 56k and 217k DOF
+// versus 1909 and 3126 for 3x3 block Jacobi, so the threshold is generous
+// before falling back to block Jacobi.
+inline preconditioners::PreconditionerType auto_select_preconditioner_for(
+    int n, double nnz_per_row) {
+    if (n < 500) return preconditioners::PreconditionerType::JACOBI;
+    if (n < 5000 && nnz_per_row < 20.0) return preconditioners::PreconditionerType::SSOR;
+    if (nnz_per_row < 100.0) return preconditioners::PreconditionerType::IC0;
+    return preconditioners::PreconditionerType::BLOCK_JACOBI;
+}
+
 // Auto-select preconditioner based on matrix properties
 inline preconditioners::PreconditionerType auto_select_preconditioner(
     const CSRMatrix& K) {
 
     int n = K.nrows;
     double nnz_per_row = static_cast<double>(K.values.size()) / n;
-
-    // For very small systems, Jacobi is fine
-    if (n < 500) return preconditioners::PreconditionerType::JACOBI;
-
-    // For moderate systems with moderate fill, use SSOR
-    if (n < 5000 && nnz_per_row < 20) return preconditioners::PreconditionerType::SSOR;
-
-    // For large systems, use IC(0) if fill is manageable
-    if (nnz_per_row < 30) return preconditioners::PreconditionerType::IC0;
-
-    // For very large or very sparse systems, block Jacobi
-    return preconditioners::PreconditionerType::BLOCK_JACOBI;
+    return auto_select_preconditioner_for(n, nnz_per_row);
 }
 
 inline SolveResult solve(Mesh& m, const SolverConfig& config) {

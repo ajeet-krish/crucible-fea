@@ -3,6 +3,38 @@
 All notable changes to the CrucibleFEA product are documented here. Schema and
 CLI contract versions are tracked separately in `crucible capabilities`.
 
+## [Unreleased]
+
+### Fixed
+- H8 static jobs through the job contract no longer segfault in result
+  postprocessing; H8 static reaches verified and unsupported H8 modal or
+  thermal jobs reject cleanly at validation.
+- Mesh JSON loader ignores `num_*` metadata keys written by `write_mesh_json`
+  instead of treating `num_elements` as an unknown element collection.
+- Thermal 2D assembly is deterministic across thread counts and repeated runs.
+- Thermal 2D uses exact Dirichlet elimination instead of penalty enforcement,
+  fixing load-magnitude-dependent equilibrium failures for low-flux jobs.
+- Thermal 3D plans from a scalar thermal memory model instead of structural
+  degrees of freedom, so default balanced selection stays on the verified
+  direct path; 2D thermal explicit `solver: eigen` now uses sparse Eigen LDLT
+  instead of silently running dense Cholesky.
+- Plan and runtime share one solver and preconditioner policy; auto static
+  above 20k DOF prefers CG with IC(0) where measured faster, and plan
+  preconditioner matches the solver used.
+- Iterative nonconvergence for static and thermal now returns fail-closed
+  verification failure exit 8 with `verification.json` and explanation instead
+  of a minimal `solver_error` exit 6 manifest.
+- Convection boundary conditions require explicit `T_inf` (0 K allowed only
+  when stated); static jobs with no applied load carry a `no_load` caveat.
+- Modal results report real subspace iterations, convergence and solve time;
+  modal verification adds `rigid_body_modes` and `subspace_convergence` checks
+  and uses V&V pack `vv-modal-v2`.
+
+### Changed
+- Deterministic `fields_hash` values change for 2D thermal because of the
+  deterministic assembly and elimination fix, and for auto static jobs at or
+  above 20k DOF because auto now selects validated CG with IC(0).
+
 ## [1.0.0]
 
 ### Added

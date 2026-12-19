@@ -564,6 +564,11 @@ inline Job load_job(const std::string& job_path) {
                 spec.components = number_array(b.at("components"), field + ".components");
             }
             spec.h = opt_number(b, "h", field, 0.0);
+            if (spec.type == "convection" && !b.find("T_inf")) {
+                fail(3, "schema_error", field + ".T_inf",
+                     "convection boundary condition requires 'T_inf' (K)",
+                     "add \"T_inf\" to the boundary condition; 0 K is allowed only when stated explicitly");
+            }
             spec.T_inf = opt_number(b, "T_inf", field, 0.0);
             j.bcs.push_back(std::move(spec));
         }
@@ -998,9 +1003,6 @@ inline void validate_job(const Job& j, const Mesh& m) {
                 fail(3, "schema_error", bc.field + ".h",
                      "convection requires 'h' > 0 (W/m2K)");
             }
-            if (!j.bcs.empty() && bc.T_inf == 0.0) {
-                // T_inf is explicitly allowed to be 0 K; no error.
-            }
         }
     }
 
@@ -1176,7 +1178,8 @@ struct Plan {
 
 inline Plan plan_job(const Job& j, const Mesh& m) {
     Plan p;
-    p.est = resources::estimate_mesh(m);
+    p.est = (j.analysis == "thermal") ? resources::estimate_thermal_mesh(m)
+                                      : resources::estimate_mesh(m);
     p.budget = fea::resolve_budget(solver_config_for(j));
     p.has_eigen = has_eigen_backend();
     const long long budget_bytes =
@@ -1192,6 +1195,7 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
             } else {
                 p.solver = j.solver;
             }
+            p.prec = preconditioners::PreconditionerType::SSOR;
         } else {
             if (j.solver != LinearSolverType::AUTO) {
                 p.solver = j.solver;
@@ -1199,8 +1203,8 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
                 p.solver = (m.num_nodes() > 500) ? LinearSolverType::CG
                                                  : LinearSolverType::CHOLESKY_DENSE;
             }
+            p.prec = preconditioners::PreconditionerType::JACOBI;
         }
-        p.prec = preconditioners::PreconditionerType::JACOBI;
     } else {
         p.solver = (j.solver == LinearSolverType::AUTO)
                        ? resources::recommend_solver(p.est, p.has_eigen, budget_bytes)
@@ -1209,17 +1213,26 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
         if (p.solver == LinearSolverType::CG &&
             p.prec == preconditioners::PreconditionerType::JACOBI &&
             m.num_dofs() > 5000) {
-            // Match fea::solve auto-selection (conservative: IC0 or block can add storage).
-            p.prec = preconditioners::PreconditionerType::IC0;
+            const double nnz_per_row =
+                (p.est.dofs > 0) ? static_cast<double>(p.est.nnz_est) /
+                                       static_cast<double>(p.est.dofs)
+                                 : 0.0;
+            p.prec = fea::auto_select_preconditioner_for(static_cast<int>(p.est.dofs),
+                                                         nnz_per_row);
+        }
+        if (j.analysis == "modal") {
+            // Subspace iteration factors the reduced stiffness once. Mirror
+            // that path here so plan and runtime agree on solver and memory.
+            if (p.has_eigen) {
+                p.solver = LinearSolverType::EIGEN_LDLT;
+            } else {
+                p.solver = (m.num_dofs() <= 1500) ? LinearSolverType::CHOLESKY_DENSE
+                                                  : LinearSolverType::CG;
+            }
         }
     }
 
-    // For modal, the dominant cost is the Eigen factor over free DOFs.
-    LinearSolverType mem_solver = p.solver;
-    if (j.analysis == "modal") {
-        mem_solver = (j.solver == LinearSolverType::CG) ? LinearSolverType::CG : LinearSolverType::EIGEN_LDLT;
-    }
-    p.peak_bytes = p.est.peak_bytes(mem_solver, p.budget.threads);
+    p.peak_bytes = p.est.peak_bytes(p.solver, p.budget.threads);
     p.fits = p.peak_bytes <= budget_bytes;
     p.allowed = p.fits || j.force_budget;
     if (p.fits) {
@@ -1250,8 +1263,9 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
     json::Value solver = json::Value::object();
     solver.set("requested", json::Value::string(resources::solver_name(j.solver)));
     solver.set("recommended", json::Value::string(resources::solver_name(p.solver)));
-    solver.set("preconditioner",
-               json::Value::string(preconditioners::preconditioner_name(p.prec)));
+    solver.set("preconditioner", json::Value::string(
+        (j.analysis == "modal") ? "n/a (subspace iteration)"
+                                : preconditioners::preconditioner_name(p.prec)));
     out.set("solver", std::move(solver));
 
     json::Value res = json::Value::object();
@@ -1263,9 +1277,7 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
     res.set("estimated_assembly_mb", json::Value::number(p.est.assembly_bytes / (1024 * 1024)));
     res.set("estimated_csr_mb", json::Value::number(p.est.csr_bytes / (1024 * 1024)));
     res.set("estimated_solver_workspace_mb",
-            json::Value::number(
-                std::max<long long>(0, p.peak_bytes - p.est.assembly_bytes - p.est.csr_bytes) /
-                (1024 * 1024)));
+            json::Value::number(p.est.solver_workspace_bytes(p.solver) / (1024 * 1024)));
     res.set("dofs", json::Value::number(static_cast<double>(p.est.dofs)));
     res.set("elements", json::Value::number(static_cast<double>(p.est.elements)));
     res.set("triplets", json::Value::number(static_cast<double>(p.est.triplets)));

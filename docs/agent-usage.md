@@ -97,7 +97,7 @@ node indices), or `"all": true`.
 | `temperature` | thermal | `value` K | Dirichlet temperature |
 | `heat_flux` | thermal 2D | `value` W per node | Nodal heat flux |
 | `surface_flux` | thermal 3D | `value` W/m2 | 3D surface set, positive into domain |
-| `convection` | thermal 3D | `h` W/m2K, `T_inf` K | 3D surface set |
+| `convection` | thermal 3D | `h` W/m2K, `T_inf` K required | 3D surface set; `T_inf` must be stated, including explicit 0 K |
 
 Modal jobs accept constraints only. 2D meshes support `force` only for loads.
 `volume_materials` maps Gmsh volume set names to material overrides (T10 only).
@@ -113,7 +113,7 @@ solver-owned and cannot be disabled or loosened.
 | analysis | mandatory checks |
 |---|---|
 | static | `boundary_resolution`, `mesh_validity`, `finite_values`, `linear_residual`, `equilibrium`, `energy_balance`, `solver_convergence` |
-| modal | `boundary_resolution`, `mesh_validity`, `finite_values`, `mode_count`, `eigen_residual` |
+| modal | `boundary_resolution`, `mesh_validity`, `finite_values`, `mode_count`, `rigid_body_modes`, `subspace_convergence`, `eigen_residual` |
 | thermal | `boundary_resolution`, `mesh_validity`, `finite_values`, `linear_residual`, `energy_balance`, `solver_convergence` |
 
 Each check has id, plain-language description, definition (metric,
@@ -124,12 +124,15 @@ Verdict vocabulary:
 
 - `verified`: all mandatory checks passed and no caveats apply.
 - `usable_with_caveats`: all mandatory checks passed; a named caveat applies
-  with its cause and remedy (for example low-quality elements or slower
-  iterative convergence).
+  with its cause and remedy (for example low-quality elements, slower iterative
+  convergence, or `no_load` when a static job applies no load).
 - `failed`: a mandatory check failed or could not be evaluated. `run` returns
   status error, error code `verification_failed`, exit code `8`, writes
   `result.json` labelled failed with no field outputs and no plots, and the
-  report is labelled failed. No verified claim is permitted.
+  report is labelled failed. No verified claim is permitted. Iterative solver
+  nonconvergence is reported through the failed `solver_convergence` or
+  `subspace_convergence` check with this same exit code and verification
+  bundle, not as a generic `solver_error`.
 
 Thresholds are printed in every check. A job may tighten them through
 `verification: { residual_tolerance, equilibrium_tolerance, energy_tolerance }`
@@ -259,7 +262,7 @@ atomic, so cancellation leaves no partially published output directory.
 | 3 | schema or JSON syntax error, unsupported result schema |
 | 4 | validation error (unknown set, unsupported element, planned analysis, loosened threshold, bad job semantics) |
 | 5 | resource error (memory budget, timeout, cancelled) |
-| 6 | solver error (non-convergence, singular matrix) |
+| 6 | solver error (singular matrix, factorization failure, invalid solver state) |
 | 7 | IO error (missing file, output exists) |
 | 8 | verification failed: mandatory check failed; no verified claim |
 

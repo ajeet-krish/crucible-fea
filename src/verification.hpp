@@ -580,7 +580,11 @@ inline Bundle verify_static(const job::Job& j, const Mesh& m, const fea::SolveRe
     for (const auto& bc : m.neumann) applied += std::abs(bc.value);
     double max_d = 0.0;
     for (double v : res.displacement) max_d = std::max(max_d, std::abs(v));
-    if (applied > 0.0 && max_d == 0.0) {
+    if (applied == 0.0) {
+        b.caveats.push_back({"no_load",
+            "no nodal or surface load was applied; the displacement and stress response is zero",
+            "Add a force, pressure or traction if a response is intended; an all-zero response is only meaningful for a prescribed-displacement study"});
+    } else if (max_d == 0.0) {
         b.caveats.push_back({"zero_displacement_with_load",
             "applied loads are nonzero but the displacement solution is exactly zero; the load path may be fully reacted at supports",
             "Review constraints and load direction; a zero response is valid only if loads are intentionally reacted locally"});
@@ -606,11 +610,12 @@ inline Bundle verify_static(const job::Job& j, const Mesh& m, const fea::SolveRe
 inline Bundle verify_modal(const job::Job& j, const Mesh& m,
                            const std::vector<double>& frequencies_hz,
                            const std::vector<std::vector<double>>& mode_shapes,
-                           int requested_modes, double max_eigen_residual,
+                           int requested_modes, int subspace_iterations,
+                           bool subspace_converged, double max_eigen_residual,
                            bool eigen_residual_available, const ThresholdRequest& tr) {
     Bundle b;
     b.analysis = "modal";
-    b.vv_pack = "vv-modal-v1";
+    b.vv_pack = "vv-modal-v2";
     const double eigen_tol = requested_or_default(tr.has_residual, tr.residual, EIGEN_RESIDUAL_TOL,
                                                    "job.verification.residual_tolerance");
     if (tr.has_residual) {
@@ -639,6 +644,33 @@ inline Bundle verify_modal(const job::Job& j, const Mesh& m,
         "Check constraints, mass/material properties and modal_modes; rerun with more subspace vectors if needed");
     if (found < 1 || found > requested_modes) mc.status = "fail";
     b.checks.push_back(mc);
+
+    int near_zero_modes = 0;
+    double fmax = 0.0;
+    for (double f : frequencies_hz) fmax = std::max(fmax, std::abs(f));
+    for (double f : frequencies_hz) {
+        if (fmax <= 0.0 || std::abs(f) <= 1e-5 * fmax) ++near_zero_modes;
+    }
+    b.checks.push_back(make_check(
+        "rigid_body_modes",
+        "No requested mode is a rigid-body or near-zero frequency mode",
+        "near_zero_frequency_modes counts returned modes with |f| <= 1e-5 * max(|f|) "
+        "(or all modes when the maximum is zero). Any such mode indicates insufficient "
+        "constraints or a free mechanism; frequency ratios are unit independent.",
+        "near_zero_frequency_modes", static_cast<double>(near_zero_modes), 0.0, "==", "modes",
+        "The model has a rigid-body or mechanism mode; natural frequencies are not physical",
+        "Add constraints to remove rigid-body motion, check disconnected parts, and rerun modal analysis"));
+
+    Check sc = make_check(
+        "subspace_convergence",
+        "Subspace iteration converged within its iteration limit",
+        "subspace_converged is true when the lowest requested eigenvalues stabilize within "
+        "subspace_iterations <= 100.",
+        "subspace_iterations", static_cast<double>(subspace_iterations), 100.0, "<=", "iterations",
+        "The modal eigensolver stopped before frequencies converged",
+        "Increase the subspace iteration limit or refine the model, then rerun");
+    if (!subspace_converged) sc.status = "fail";
+    b.checks.push_back(sc);
 
     Check er = make_check(
         "eigen_residual",

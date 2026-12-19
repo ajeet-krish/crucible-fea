@@ -832,6 +832,7 @@ inline Mesh load_json(const std::string& filepath) {
     // Detect element collections this loader does not understand.
     for (const auto& kv : root.obj_val) {
         const std::string& k = kv.first;
+        if (k.rfind("num_", 0) == 0) continue;  // metadata counts written by write_mesh_json
         if (k.size() > 9 && k.compare(k.size() - 9, 9, "_elements") == 0) {
             if (k != "quad_elements" && k != "quad8_elements" && k != "tri_elements" &&
                 k != "hex_elements" && k != "tet_elements") {
