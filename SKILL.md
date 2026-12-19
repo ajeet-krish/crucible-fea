@@ -14,6 +14,9 @@ Do not call solver drivers directly.
   `"units": "mm-t-s"` (mm, tonne, s, N, MPa, t/mm3) with explicit `E`, `nu`,
   `rho` and `thickness`; outputs remain SI. Thermal requires SI. Unknown,
   mixed or incomplete unit declarations are rejected.
+- `crucible version` prints CLI and schema versions; `inspect <mesh> --scaffold`
+  adds a validating starter `job_template`, sorted selectors and analysis
+  options so a first job needs no guessed field or set name.
 - Workflow: `capabilities` -> `inspect <mesh>` -> write `job.json` ->
   `validate` -> `plan` -> `run <job> --summary` -> optional
   `result <run_dir> --summary` -> `report <run_dir>`. `run --summary` prints a
@@ -31,8 +34,9 @@ Do not call solver drivers directly.
 ## Fast path
 
 ```sh
+build/crucible version
 build/crucible capabilities
-build/crucible inspect path/to/mesh.msh
+build/crucible inspect path/to/mesh.msh [--scaffold]
 build/crucible validate path/to/job.json
 build/crucible plan path/to/job.json
 build/crucible run path/to/job.json --summary

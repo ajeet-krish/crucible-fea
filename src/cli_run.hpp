@@ -41,8 +41,6 @@ namespace cli {
 
 namespace fs = std::filesystem;
 
-inline std::string g_exe_path = "crucible";
-
 struct CliOverrides {
     bool has_out = false;
     fs::path out_dir;
@@ -416,9 +414,9 @@ inline json::Value build_summary_json(const json::Value& full, const json::Value
 // ------------------------------------------------------------------
 // inspect / validate / plan
 // ------------------------------------------------------------------
-inline int inspect_command(const std::string& mesh_path, bool pretty) {
+inline int inspect_command(const std::string& mesh_path, bool pretty, bool scaffold = false) {
     try {
-        print_json(job::inspect(mesh_path), pretty);
+        print_json(job::inspect(mesh_path, scaffold), pretty);
         return 0;
     } catch (const job::JobException& e) {
         print_json(job::error_json(e.failure), pretty);
@@ -860,7 +858,8 @@ inline std::string fields_hash_thermal(const std::vector<double>& T) {
 }
 
 inline int run_job_command(const std::string& job_path, const CliOverrides& ov, bool pretty,
-                           bool summary = false) {
+                           bool summary = false, const std::string& exe_path = "crucible",
+                           const runtime::CancellationToken* cancel_token = nullptr) {
     using clock = std::chrono::steady_clock;
     const auto t_wall = clock::now();
 
@@ -1025,7 +1024,8 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 static_cast<long long>(plan.budget.memory_mb) * 1024LL * 1024LL;
             runtime::ScopedThreads thread_scope(plan.budget.threads);
             runtime::Deadline deadline(plan.budget.wall_timeout_s);
-            runtime::ScopedControl control(nullptr, &deadline, j.force_budget ? 0LL : budget_bytes);
+            runtime::ScopedControl control(cancel_token, &deadline,
+                                           j.force_budget ? 0LL : budget_bytes);
 
             json::Value solver_obj = json::Value::object();
             json::Value results = json::Value::object();
@@ -1053,11 +1053,13 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
             };
 
             try {
+                runtime::check_interrupt_now();
                 if (j.analysis == "static") {
                     fea::SolverConfig cfg = job::solver_config_for(j);
                     cfg.verbose = false;
                     cfg.solver = plan.solver;
                     cfg.prec = plan.prec;
+                    cfg.cancel_token = cancel_token;
                     auto res = fea::solve(m, cfg);
                     const bool is_cg = (res.solver_used == LinearSolverType::CG);
                     solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
@@ -1423,7 +1425,7 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
 
             // Reproducibility and result construction (success or verification failure).
             json::Value reproducibility = explain::build_reproducibility(
-                j, m, g_exe_path, cmd_line, bundle, fields_hash, plan.budget);
+                j, m, exe_path, cmd_line, bundle, fields_hash, plan.budget);
             resources.set("peak_rss_mb", json::Value::number(runtime::peak_rss_mb()));
             resources.set("wall_time_s", json::Value::number(wall_s()));
 

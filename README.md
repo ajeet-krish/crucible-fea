@@ -158,11 +158,13 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               130 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               134 Google Test checks (kernel, verification, contract, plots, MCP, C ABI) plus C ABI smoke
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference
-scripts/             resource measurement, baseline and agent token budget probe
+scripts/             resource measurement, baseline, scale benchmark and token budget probe
+python/              thin Python CLI wrapper, tests and batch study example
+src/crucible_c.h    versioned C ABI for inspect, validate, plan, run, result and cancel
 cmake/               package configuration template
 ```
 
@@ -181,16 +183,19 @@ plot metadata and PNG validity, MCP tool generation and structured errors.
 
 ## Roadmap and limitations
 
-Progress events and status file, and artifact archive packaging remain planned
-P1. Acceptance criteria, `check`, convergence studies with GCI, validated
-scope packs, `vv_manifest.json`, declared `mm-t-s` static and modal units and
-built-in V&V benchmarks are available. Further planned families include
-transient dynamics, nonlinear, contact, buckling, plasticity, adaptive
-refinement, thermoelastic coupling and project applications.
+Progress events with pollable status, acceptance criteria, `check`,
+convergence studies with GCI, validated scope packs, `vv_manifest.json`,
+declared `mm-t-s` static and modal units, optional CHOLMOD/MUMPS solver backend
+plugins, a versioned C ABI, a thin Python CLI wrapper and built-in V&V
+benchmarks are available. Artifact archive packaging remains planned. Further
+planned families include transient dynamics, nonlinear, contact, buckling,
+plasticity, adaptive refinement, thermoelastic coupling and project
+applications.
 
-Current limits: SI inputs only, 2D thermal is Q4 only, 3D thermal is T10 only,
-modal is Q4/T4/T10 only, no GPU or WASM solving, no in-process concurrent
-solves. See `docs/agent-usage.md` for the complete list.
+Current limits: static and modal accept SI or mm-t-s; thermal accepts SI only.
+2D thermal is Q4 only, 3D thermal is T10 only, modal is Q4/T4/T10 only, no GPU
+or WASM solving, and C ABI calls are serialized per process. See
+`docs/agent-usage.md` for the complete list.
 
 ## License
 

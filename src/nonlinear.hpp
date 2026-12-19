@@ -166,8 +166,8 @@ inline InternalForceResult compute_internal_forces(
 
         for (int i = 0; i < 4; ++i) {
             elem_nodes[i] = m.nodes[elem[i]];
-            u_elem[2 * i]     = u[dof_index(elem[i], 0)];
-            u_elem[2 * i + 1] = u[dof_index(elem[i], 1)];
+            u_elem[2 * i]     = u[m.dof_index(elem[i], 0)];
+            u_elem[2 * i + 1] = u[m.dof_index(elem[i], 1)];
         }
 
         auto D = m.mat.d_matrix(m.plane);
@@ -243,8 +243,8 @@ inline InternalForceResult compute_internal_forces(
 
         // Assemble into global
         for (int i = 0; i < 4; ++i) {
-            result.f_int[dof_index(elem[i], 0)] += f_elem[2 * i];
-            result.f_int[dof_index(elem[i], 1)] += f_elem[2 * i + 1];
+            result.f_int[m.dof_index(elem[i], 0)] += f_elem[2 * i];
+            result.f_int[m.dof_index(elem[i], 1)] += f_elem[2 * i + 1];
         }
     }
 
@@ -279,8 +279,8 @@ inline CSRMatrix compute_tangent_stiffness(
 
         for (int i = 0; i < 4; ++i) {
             elem_nodes[i] = m.nodes[elem[i]];
-            u_elem[2 * i]     = u[dof_index(elem[i], 0)];
-            u_elem[2 * i + 1] = u[dof_index(elem[i], 1)];
+            u_elem[2 * i]     = u[m.dof_index(elem[i], 0)];
+            u_elem[2 * i + 1] = u[m.dof_index(elem[i], 1)];
         }
 
         auto D = m.mat.d_matrix(m.plane);
@@ -392,10 +392,10 @@ inline CSRMatrix compute_tangent_stiffness(
         // Assemble
         for (int i = 0; i < 4; ++i) {
             for (int j = 0; j < 4; ++j) {
-                K_coo.add(dof_index(elem[i], 0), dof_index(elem[j], 0), K_elem[2*i][2*j]);
-                K_coo.add(dof_index(elem[i], 0), dof_index(elem[j], 1), K_elem[2*i][2*j+1]);
-                K_coo.add(dof_index(elem[i], 1), dof_index(elem[j], 0), K_elem[2*i+1][2*j]);
-                K_coo.add(dof_index(elem[i], 1), dof_index(elem[j], 1), K_elem[2*i+1][2*j+1]);
+                K_coo.add(m.dof_index(elem[i], 0), m.dof_index(elem[j], 0), K_elem[2*i][2*j]);
+                K_coo.add(m.dof_index(elem[i], 0), m.dof_index(elem[j], 1), K_elem[2*i][2*j+1]);
+                K_coo.add(m.dof_index(elem[i], 1), m.dof_index(elem[j], 0), K_elem[2*i+1][2*j]);
+                K_coo.add(m.dof_index(elem[i], 1), m.dof_index(elem[j], 1), K_elem[2*i+1][2*j+1]);
             }
         }
     }
@@ -470,7 +470,7 @@ inline NewtonRaphsonResult newton_raphson(
             // Apply penalty for Dirichlet BCs to residual
             double penalty = std::max(1e8, 1e4 * m.mat.E * m.mat.t);
             for (const auto& bc : m.dirichlet) {
-                int dof = dof_index(bc.node, bc.dof);
+                int dof = m.dof_index(bc.node, bc.dof);
                 residual[dof] = penalty * (bc.value - u_total[dof]);
             }
 
@@ -506,7 +506,7 @@ inline NewtonRaphsonResult newton_raphson(
             // Apply penalty for Dirichlet BCs to tangent stiffness
             // Modify CSR directly for efficiency
             for (const auto& bc : m.dirichlet) {
-                int dof = dof_index(bc.node, bc.dof);
+                int dof = m.dof_index(bc.node, bc.dof);
                 // Find diagonal entry and add penalty
                 for (int k = K_T.row_ptr[dof]; k < K_T.row_ptr[dof + 1]; ++k) {
                     if (K_T.col_ind[k] == dof) {

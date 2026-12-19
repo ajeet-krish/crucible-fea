@@ -102,7 +102,8 @@ inline cli::CliOverrides overrides_from_args(const json::Value& args) {
 // Run one CLI contract command in-process, capturing stdout so the JSON-RPC
 // stream is never mixed with command output. Returns {exit_code, output}.
 inline std::pair<int, std::string> run_contract_tool(const std::string& name,
-                                                     const json::Value& args) {
+                                                     const json::Value& args,
+                                                     const std::string& exe_path = "crucible") {
     const bool pretty = arg_bool(args, "pretty");
     std::ostringstream captured;
     std::streambuf* old = std::cout.rdbuf(captured.rdbuf());
@@ -123,7 +124,7 @@ inline std::pair<int, std::string> run_contract_tool(const std::string& name,
         } else if (name == "inspect") {
             const std::string mesh = arg_string(args, "mesh");
             if (mesh.empty()) job::fail(2, "usage_error", "mesh", "inspect requires a mesh path", "pass the mesh path in arguments.mesh; call tools/list for inputSchema");
-            rc = cli::inspect_command(mesh, pretty);
+            rc = cli::inspect_command(mesh, pretty, arg_bool(args, "scaffold"));
         } else if (name == "validate") {
             const std::string jobp = arg_string(args, "job");
             if (jobp.empty()) job::fail(2, "usage_error", "job", "validate requires a job path", "pass the job path in arguments.job; call tools/list for inputSchema");
@@ -135,7 +136,8 @@ inline std::pair<int, std::string> run_contract_tool(const std::string& name,
         } else if (name == "run") {
             const std::string jobp = arg_string(args, "job");
             if (jobp.empty()) job::fail(2, "usage_error", "job", "run requires a job path", "pass the job path in arguments.job; call tools/list for inputSchema");
-            rc = cli::run_job_command(jobp, overrides_from_args(args), pretty, arg_bool(args, "summary"));
+            rc = cli::run_job_command(jobp, overrides_from_args(args), pretty,
+                                      arg_bool(args, "summary"), exe_path);
         } else if (name == "result") {
             const std::string runp = arg_string(args, "run");
             if (runp.empty()) job::fail(2, "usage_error", "run", "result requires a run directory or result.json path", "pass the run directory in arguments.run; call tools/list for inputSchema");
@@ -162,8 +164,9 @@ inline std::pair<int, std::string> run_contract_tool(const std::string& name,
 }
 
 inline json::Value tool_call_response(const json::Value& id, const std::string& name,
-                                      const json::Value& args) {
-    auto [rc, text] = run_contract_tool(name, args);
+                                      const json::Value& args,
+                                      const std::string& exe_path = "crucible") {
+    auto [rc, text] = run_contract_tool(name, args, exe_path);
     std::string trimmed = text;
     while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r' || trimmed.back() == ' '))
         trimmed.pop_back();
@@ -180,7 +183,7 @@ inline json::Value tool_call_response(const json::Value& id, const std::string& 
     return rpc_result(id, result);
 }
 
-inline int serve_stdio() {
+inline int serve_stdio(const std::string& exe_path = "crucible") {
     registry::validate_registry();
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -260,7 +263,7 @@ inline int serve_stdio() {
                         job::fail(2, "usage_error", "arguments", "arguments must be an object");
                     args = *av;
                 }
-                json::Value resp = tool_call_response(id, name, args);
+                json::Value resp = tool_call_response(id, name, args, exe_path);
                 std::cout << resp.dump(false) << "\n" << std::flush;
             } else {
                 std::cout << rpc_error(id, -32601, "method not found: " + method).dump(false)

@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crucible-fea"
+version = "1.0.0"
+description = "Thin Python CLI wrapper for the CrucibleFEA verification-first finite element contract"
+requires-python = ">=3.9"
+
+[tool.setuptools]
+packages = ["crucible_fea"]

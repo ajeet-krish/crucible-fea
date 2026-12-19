@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(CrucibleFEA VERSION 1.0.0 LANGUAGES CXX)
+project(CrucibleFEA VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,7 @@ set(FEA_HEADERS
   src/cli_run.hpp
   src/contact.hpp
   src/convergence_analysis.hpp
+  src/crucible_c.h
   src/dynamics.hpp
   src/elements.hpp
   src/elements_3d.hpp
@@ -99,7 +100,7 @@ set(FEA_HEADERS
   src/vv.hpp
 )
 
-set(CRUCIBLE_BACKEND_SOURCES src/solver_backend.cpp)
+set(CRUCIBLE_BACKEND_SOURCES src/solver_backend.cpp src/crucible_c.cpp)
 set(CRUCIBLE_CHOLMOD_FOUND OFF)
 set(CRUCIBLE_MUMPS_FOUND OFF)
 if(CRUCIBLE_ENABLE_CHOLMOD AND CRUCIBLE_HAS_EIGEN)
@@ -193,6 +194,8 @@ if(CRUCIBLE_BUILD_TESTS)
   enable_testing()
   add_executable(FEA_Tests tests/fea_test.cpp)
   target_link_libraries(FEA_Tests PRIVATE crucible_fea GTest::gtest_main)
+  target_compile_definitions(FEA_Tests PRIVATE
+    CRUCIBLE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   if(ZLIB_FOUND)
     target_compile_definitions(FEA_Tests PRIVATE CRUCIBLE_HAS_ZLIB=1)
     target_link_libraries(FEA_Tests PRIVATE ZLIB::ZLIB)
@@ -200,6 +203,11 @@ if(CRUCIBLE_BUILD_TESTS)
   add_test(NAME crucible_tests COMMAND FEA_Tests)
   set_tests_properties(crucible_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+  add_executable(c_abi_smoke tests/c_abi_smoke.c)
+  set_target_properties(c_abi_smoke PROPERTIES LINKER_LANGUAGE CXX)
+  target_link_libraries(c_abi_smoke PRIVATE crucible_fea)
+  add_test(NAME crucible_c_abi_smoke COMMAND c_abi_smoke)
 endif()
 
 # ------------------------------------------------------------------

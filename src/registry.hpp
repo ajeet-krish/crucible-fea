@@ -149,7 +149,7 @@ inline const std::vector<CommandCapability>& commands() {
     static const std::vector<CommandCapability> v = {
         {"version", "CLI and schema versions", {}, {}, true},
         {"capabilities", "Capability registry, profiles, exit and error codes", {}, {"--all", "--section", "--pretty"}, true},
-        {"inspect", "Inspect a mesh: counts, bounds, element types, physical sets", {"mesh"}, {"--pretty"}, true},
+        {"inspect", "Inspect a mesh: counts, bounds, element types, physical sets; --scaffold adds a starter job template", {"mesh"}, {"--scaffold", "--pretty"}, true},
         {"validate", "Validate a job against schema, mesh and capability registry", {"job"},
          {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--pretty"}, true},
         {"plan", "Estimate cost, solver and budget verdict", {"job"},

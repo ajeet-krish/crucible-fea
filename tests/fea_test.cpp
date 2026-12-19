@@ -28,12 +28,14 @@
 #include "explanation.hpp"
 #include "cli_run.hpp"
 #include "mcp.hpp"
+#include "crucible_c.h"
 #include <filesystem>
 #include "thermal.hpp"
 #include <cmath>
 #include <functional>
 #include <limits>
 #include <thread>
+#include <set>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -502,7 +504,7 @@ TEST(Q8ElementTest, CantileverComparison) {
     int tip4 = ny * (nx + 1) + nx;
     m4.neumann.push_back({tip4, 1, P});
     auto r4 = fea::solve(m4);
-    double delta4 = std::abs(r4.displacement[dof_index(tip4, 1)]);
+    double delta4 = std::abs(r4.displacement[m4.dof_index(tip4, 1)]);
 
     // Q8 mesh
     auto m8 = mesh::generate_structured_quad8(L, H, nx, ny);
@@ -528,7 +530,7 @@ TEST(Q8ElementTest, CantileverComparison) {
     int tip8 = ny * (nx + 1) + nx;
     m8.neumann.push_back({tip8, 1, P});
     auto r8 = fea::solve(m8);
-    double delta8 = std::abs(r8.displacement[dof_index(tip8, 1)]);
+    double delta8 = std::abs(r8.displacement[m8.dof_index(tip8, 1)]);
 
     std::cout << std::scientific << "Q4 tip: " << delta4 << ", Q8 tip: " << delta8
               << ", Timoshenko: " << delta_timo << std::fixed << std::endl;
@@ -683,7 +685,6 @@ TEST(T4ElementTest, StiffnessSymmetry) {
 
 // 3D hex mesh generation
 TEST(HexMeshTest, Generation) {
-    set_dimension(3);
     auto m = mesh::generate_structured_hex(1.0, 1.0, 1.0, 2, 2, 2);
 
     EXPECT_EQ(m.num_nodes(), 27);   // (2+1)^3
@@ -703,7 +704,6 @@ TEST(HexMeshTest, Generation) {
 
 // 3D tet mesh generation from hex
 TEST(TetMeshTest, GenerationFromHex) {
-    set_dimension(3);
     auto m = mesh::generate_structured_tet(1.0, 1.0, 1.0, 2, 2, 2);
 
     EXPECT_EQ(m.num_nodes(), 27);
@@ -717,7 +717,6 @@ TEST(H8CantileverTest, TipDeflection) {
     // Cantilever beam: L=1.0, h=0.1, t=0.1
     // Point load P at free end
     // Exact tip deflection: PL^3/(3EI) for Euler-Bernoulli
-    set_dimension(3);
 
     double L = 1.0, h = 0.1, t = 0.1;
     double P = -1000.0;  // downward load
@@ -758,7 +757,7 @@ TEST(H8CantileverTest, TipDeflection) {
     double max_uy = 0.0;
     for (int i = 0; i < m.num_nodes(); ++i) {
         if (std::abs(m.nodes[i].x - L) < 1e-10) {
-            double uy = result.displacement[dof_index(i, 1)];
+            double uy = result.displacement[m.dof_index(i, 1)];
             if (uy < max_uy) max_uy = uy;
         }
     }
@@ -1005,19 +1004,16 @@ TEST(ShearingLockingTest, SRICantileverBending) {
     m.neumann.push_back({top_right, 1, -1000.0});
 
     // Solve with full integration (original)
-    g_integration = IntegrationType::FULL;
-    auto result_full = fea::solve(m, true);
+    auto result_full = fea::solve(m, true, preconditioners::PreconditionerType::JACOBI,
+                                  IntegrationType::FULL);
 
     // Solve with SRI
-    g_integration = IntegrationType::SRI;
-    auto result_sri = fea::solve(m, true);
-
-    // Reset
-    g_integration = IntegrationType::FULL;
+    auto result_sri = fea::solve(m, true, preconditioners::PreconditionerType::JACOBI,
+                                 IntegrationType::SRI);
 
     // Find tip displacement
-    double tip_uy_full = result_full.displacement[dof_index(top_right, 1)];
-    double tip_uy_sri = result_sri.displacement[dof_index(top_right, 1)];
+    double tip_uy_full = result_full.displacement[m.dof_index(top_right, 1)];
+    double tip_uy_sri = result_sri.displacement[m.dof_index(top_right, 1)];
 
     std::cout << "SRI cantilever: Full tip uy = " << tip_uy_full
               << ", SRI tip uy = " << tip_uy_sri << std::endl;
@@ -1058,13 +1054,10 @@ TEST(ShearingLockingTest, BBarCantileverBending) {
     m.neumann.push_back({top_right, 1, -1000.0});
 
     // Solve with BBar
-    g_integration = IntegrationType::BBAR;
-    auto result_bbar = fea::solve(m, true);
+    auto result_bbar = fea::solve(m, true, preconditioners::PreconditionerType::JACOBI,
+                                  IntegrationType::BBAR);
 
-    // Reset
-    g_integration = IntegrationType::FULL;
-
-    double tip_uy_bbar = result_bbar.displacement[dof_index(top_right, 1)];
+    double tip_uy_bbar = result_bbar.displacement[m.dof_index(top_right, 1)];
 
     std::cout << "BBar cantilever: BBar tip uy = " << tip_uy_bbar << std::endl;
 
@@ -1104,9 +1097,8 @@ TEST(ShearingLockingTest, SRIPatchTest) {
         }
     }
 
-    g_integration = IntegrationType::SRI;
-    auto result = fea::solve(m, true);
-    g_integration = IntegrationType::FULL;
+    auto result = fea::solve(m, true, preconditioners::PreconditionerType::JACOBI,
+                             IntegrationType::SRI);
 
     // Verify that the solution is reasonable
     // Expected: uniform stress sigma_xx = F/A = 1000 / (1.0 * 0.01) = 100000 Pa
@@ -1165,7 +1157,6 @@ TEST(ContactTest, BoundarySurfaceCreation) {
 
 // Test contact detection
 TEST(ContactTest, ContactDetection) {
-    set_dimension(2);
     // Simple 2-node system
     std::vector<Node> nodes = {
         {0.0, 0.0}, {1.0, 0.0},  // master segment
@@ -1183,7 +1174,6 @@ TEST(ContactTest, ContactDetection) {
 
 // Test contact detection with penetration
 TEST(ContactTest, ContactDetectionWithPenetration) {
-    set_dimension(2);
     std::vector<Node> nodes = {
         {0.0, 0.0}, {1.0, 0.0},  // master segment
         {0.5, -0.05}              // slave (below, penetrating)
@@ -1202,7 +1192,6 @@ TEST(ContactTest, ContactDetectionWithPenetration) {
 // Test contact force assembly
 TEST(ContactTest, ForceAssembly) {
     // Ensure 2D mode (3D tests may have set dimension=3)
-    set_dimension(2);
 
     std::vector<Node> nodes = {
         {0.0, 0.0}, {1.0, 0.0},  // master segment
@@ -1255,7 +1244,6 @@ TEST(ContactTest, HertzSetup) {
 
 // Test deformation gradient computation
 TEST(NonlinearTest, DeformationGradient) {
-    set_dimension(2);
     // Unit square Q4 element
     std::array<Node, 4> nodes = {
         Node{0.0, 0.0}, Node{1.0, 0.0},
@@ -1279,7 +1267,6 @@ TEST(NonlinearTest, DeformationGradient) {
 
 // Test Green-Lagrange strain
 TEST(NonlinearTest, GreenLagrangeStrain) {
-    set_dimension(2);
     std::array<Node, 4> nodes = {
         Node{0.0, 0.0}, Node{1.0, 0.0},
         Node{1.0, 1.0}, Node{0.0, 1.0}
@@ -1297,7 +1284,6 @@ TEST(NonlinearTest, GreenLagrangeStrain) {
 
 // Test internal force computation
 TEST(NonlinearTest, InternalForces) {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(1.0, 1.0, 2, 2);
     m.mat = Material::steel();
     m.mat.t = 0.01;
@@ -1320,7 +1306,6 @@ TEST(NonlinearTest, InternalForces) {
 // Test Newton-Raphson on a simple linear problem
 // Verify that tangent stiffness matches linear stiffness at u=0
 TEST(NonlinearTest, NewtonRaphsonLinear) {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(1.0, 1.0, 2, 2);
     m.mat = Material::steel();
     m.mat.t = 0.01;
@@ -1375,7 +1360,6 @@ TEST(NonlinearTest, NewtonRaphsonLinear) {
 
 // Test consistent mass matrix
 TEST(DynamicsTest, ConsistentMassMatrix) {
-    set_dimension(2);
     std::array<Node, 4> nodes = {
         Node{0.0, 0.0}, Node{1.0, 0.0},
         Node{1.0, 1.0}, Node{0.0, 1.0}
@@ -1415,7 +1399,6 @@ TEST(DynamicsTest, ConsistentMassMatrix) {
 
 // Test lumped mass matrix
 TEST(DynamicsTest, LumpedMassMatrix) {
-    set_dimension(2);
     std::array<Node, 4> nodes = {
         Node{0.0, 0.0}, Node{1.0, 0.0},
         Node{1.0, 1.0}, Node{0.0, 1.0}
@@ -1450,7 +1433,6 @@ TEST(DynamicsTest, LumpedMassMatrix) {
 
 // Test global mass matrix assembly
 TEST(DynamicsTest, GlobalMassAssembly) {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(1.0, 1.0, 4, 4);
     m.mat = Material::steel();
     m.mat.t = 0.01;
@@ -1468,7 +1450,6 @@ TEST(DynamicsTest, GlobalMassAssembly) {
 
 // Test Newmark-beta on a simple spring-mass system
 TEST(DynamicsTest, NewmarkSpringMass) {
-    set_dimension(2);
     // Single element with fixed left edge, free right edge
     // This is essentially a spring-mass system
     auto m = mesh::generate_structured_quad(1.0, 0.1, 1, 1);
@@ -1494,8 +1475,8 @@ TEST(DynamicsTest, NewmarkSpringMass) {
     std::vector<double> f_ext(m.num_dofs(), 0.0);
     for (int i = 0; i < m.num_nodes(); ++i) {
         if (std::abs(m.nodes[i].x - 1.0) < 1e-10) {
-            f_ext[dof_index(i, 0)] = 100.0;
-            f_ext[dof_index(i, 1)] = 0.0;
+            f_ext[m.dof_index(i, 0)] = 100.0;
+            f_ext[m.dof_index(i, 1)] = 0.0;
         }
     }
 
@@ -1521,7 +1502,6 @@ TEST(DynamicsTest, NewmarkSpringMass) {
 
 // Test modal analysis on a cantilever beam
 TEST(DynamicsTest, ModalAnalysis) {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(2.0, 0.5, 8, 2);
     m.mat = Material::steel();
     m.mat.t = 0.01;
@@ -1556,7 +1536,6 @@ TEST(DynamicsTest, ModalAnalysis) {
 
 // Validate slender cantilever first bending frequency against Euler-Bernoulli
 TEST(DynamicsTest, SlenderCantileverModalValidation) {
-    set_dimension(2);
     double L = 1.0, H = 0.05, t = 0.01;
     auto m = mesh::generate_structured_quad(L, H, 20, 2);
     m.mat = Material::steel();
@@ -1570,10 +1549,7 @@ TEST(DynamicsTest, SlenderCantileverModalValidation) {
         }
     }
 
-    auto prev_int = g_integration;
-    g_integration = IntegrationType::SRI;
-    auto K_coo = fea::assemble(m);
-    g_integration = prev_int;
+    auto K_coo = fea::assemble(m, IntegrationType::SRI);
     auto K = K_coo.to_csr();
     auto result = dynamics::modal_analysis(m, K, 4, 80, 1e-8);
 
@@ -1998,15 +1974,26 @@ TEST(ArchitectureTest, VTKExportValidXML) {
 }
 
 TEST(ArchitectureTest, SolverConfigNoGlobals) {
-    auto m3 = mesh::generate_structured_hex(1.0, 0.25, 0.1, 4, 2, 1);
-    m3.dim = 3;
-    m3.mat = Material::steel();
+    // 2D and 3D solves are driven entirely by the mesh and SolverConfig.
+    auto m2 = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    m2.mat = Material::steel();
+    for (int i = 0; i < m2.num_nodes(); ++i) {
+        if (std::abs(m2.nodes[i].x) < 1e-12) {
+            m2.dirichlet.push_back({i, 0, 0.0});
+            m2.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    m2.neumann.push_back({m2.num_nodes() - 1, 1, -100.0});
 
-    // Save globals and verify fea::solve(m3, cfg) solves 3D without touching them
-    int prev_dim = g_dim;
-    int prev_dof = DOF_PER_NODE;
-    g_dim = 2;
-    DOF_PER_NODE = 2;
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.verbose = false;
+    auto r2 = fea::solve(m2, cfg);
+    EXPECT_EQ(r2.displacement.size(), static_cast<size_t>(m2.num_nodes() * 2));
+    EXPECT_EQ(m2.effective_dim(), 2);
+
+    auto m3 = mesh::generate_structured_hex(1.0, 0.25, 0.1, 4, 2, 1);
+    m3.mat = Material::steel();
     for (int i = 0; i < m3.num_nodes(); ++i) {
         if (std::abs(m3.nodes[i].x) < 1e-12) {
             m3.dirichlet.push_back({i, 0, 0.0});
@@ -2015,17 +2002,11 @@ TEST(ArchitectureTest, SolverConfigNoGlobals) {
         }
     }
     m3.neumann.push_back({m3.num_nodes() - 1, 1, -500.0});
-
-    fea::SolverConfig cfg;
-    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
-    cfg.verbose = false;
     auto r3 = fea::solve(m3, cfg);
     EXPECT_EQ(r3.displacement.size(), static_cast<size_t>(m3.num_nodes() * 3));
-    EXPECT_EQ(g_dim, 2);
-    EXPECT_EQ(DOF_PER_NODE, 2);
-
-    g_dim = prev_dim;
-    DOF_PER_NODE = prev_dof;
+    EXPECT_EQ(m3.effective_dim(), 3);
+    // 2D mesh remains 2D after a 3D solve.
+    EXPECT_EQ(m2.num_dofs(), m2.num_nodes() * 2);
 }
 
 // ==========================================================================
@@ -2514,7 +2495,6 @@ TEST(GmshIO, MultiMaterialVolumeSets) {
 // ==========================================================================
 
 TEST(BucklingTest, EulerCantileverColumnQ4) {
-    set_dimension(2);
     double L = 2.0, H = 0.1, t = 0.01;
     auto m = mesh::generate_structured_quad(L, H, 24, 2);
     m.mat = Material::steel();
@@ -2537,16 +2517,14 @@ TEST(BucklingTest, EulerCantileverColumnQ4) {
         m.neumann.push_back({nid, 0, -1.0 / static_cast<double>(tip.size())});
     }
 
-    auto prev_int = g_integration;
-    g_integration = IntegrationType::SRI;
     fea::SolverConfig cfg;
     cfg.solver = LinearSolverType::EIGEN_LDLT;
     cfg.integration = IntegrationType::SRI;
     cfg.verbose = false;
     auto res = fea::solve(m, cfg);
 
-    auto bres = buckling::linear_buckling(m, res.displacement, 2);
-    g_integration = prev_int;
+    auto bres = buckling::linear_buckling(m, res.displacement, 2, 80, 1e-7,
+                                           IntegrationType::SRI);
     ASSERT_FALSE(bres.load_factors.empty());
 
     double I = t * H * H * H / 12.0;
@@ -3825,7 +3803,6 @@ TEST(H8ContractTest, StaticFieldsHashIsEqualAcrossThreadCounts) {
     auto m = mesh::generate_structured_hex(1.0, 0.25, 0.1, 24, 8, 4);
     m.dim = 3;
     m.mat = Material::steel();
-    set_dimension(3);
     postprocess::write_mesh_json((fs::path(dir) / "h8.json").string(), m);
 
     std::vector<int> fixed, load;
@@ -3871,7 +3848,6 @@ TEST(H8ContractTest, StaticJobVerifiesAndUnsupportedAnalysesReject) {
     auto m = mesh::generate_structured_hex(1.0, 0.25, 0.1, 4, 2, 1);
     m.dim = 3;
     m.mat = Material::steel();
-    set_dimension(3);
     postprocess::write_mesh_json((fs::path(dir) / "h8.json").string(), m);
 
     std::vector<int> fixed, load;
@@ -3972,7 +3948,6 @@ TEST(Thermal2DContractTest, LowFluxCgJobVerifies) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("thermal_lowflux");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 50, 10);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> hot, flux;
     for (int i = 0; i < m.num_nodes(); ++i) {
@@ -4009,7 +3984,6 @@ TEST(NonconvergenceContractTest, CgNonconvergenceIsVerificationFailure) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("cg_nonconv");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> fixed;
     int load_node = -1;
@@ -4056,7 +4030,6 @@ TEST(NonconvergenceContractTest, ThermalCgNonconvergenceIsVerificationFailure) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("thermal_nonconv");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 50, 10);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> hot, flux;
     for (int i = 0; i < m.num_nodes(); ++i) {
@@ -4371,7 +4344,6 @@ TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("modal_cli");
     auto m = mesh::generate_structured_quad(1.0, 0.2, 12, 2);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> fixed;
     for (int i = 0; i < m.num_nodes(); ++i) {
@@ -4437,7 +4409,6 @@ TEST(CliContractTest, RunSummaryAndResultSummaryCarryEvidence) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("cli_summary");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> fixed;
     int load_node = -1;
@@ -4549,7 +4520,6 @@ TEST(AcceptanceTest, PassFailUnknownAndCheckCommand) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("acceptance");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> fixed;
     int load_node = -1;
@@ -4659,7 +4629,6 @@ TEST(UnitsTest, MmTSMatchesSiAndRecordsOriginalValues) {
             auto m = (units == "SI")
                          ? mesh::generate_structured_quad(1.0, 0.25, 8, 2)
                          : mesh::generate_structured_quad(1000.0, 250.0, 8, 2);
-            set_dimension(2);
             postprocess::write_mesh_json((fs::path(dir) / mesh_name).string(), m);
         }
         std::vector<int> fixed;
@@ -4809,7 +4778,6 @@ TEST(ConvergenceStudyTest, CliManifestRunsLevelsAndEvaluatesAcceptance) {
     std::string dir = test_tmp_dir("convergence");
     auto write_level = [&](const std::string& tag, int nx) {
         auto m = mesh::generate_structured_quad(1.0, 0.25, nx, 2);
-        set_dimension(2);
         postprocess::write_mesh_json((fs::path(dir) / (tag + ".json")).string(), m);
         std::vector<int> fixed;
         int load_node = 2 * (nx + 1) + nx;
@@ -4939,7 +4907,6 @@ TEST(StatusAndDiagnosticsTest, RunWritesStatusProgressAndPhaseTimings) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("status_diag");
     auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
-    set_dimension(2);
     postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
     std::vector<int> fixed;
     int load_node = -1;
@@ -5105,6 +5072,286 @@ TEST(SolverBackendTest, PluginRegistrationSolveAndValidation) {
     }
     fs::remove_all(dir);
     EXPECT_TRUE(solver_backend::unregister_backend("test_dense"));
+}
+
+TEST(CApiTest, VersionInspectValidatePlanRunResultAndErrors) {
+    namespace fs = std::filesystem;
+    ASSERT_EQ(crucible_abi_version(), CRUCIBLE_ABI_VERSION);
+    EXPECT_STREQ(crucible_version(), job::CLI_VERSION);
+
+    crucible_output out = crucible_inspect(nullptr);
+    EXPECT_EQ(out.exit_code, 2);
+    ASSERT_NE(out.json, nullptr);
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("error").at("code").as_string(), "usage_error");
+    }
+    crucible_output_free(&out);
+    EXPECT_EQ(out.json, nullptr);
+    EXPECT_EQ(out.size, 0u);
+
+    std::string src = CRUCIBLE_SOURCE_DIR;
+    std::string mesh = src + "/examples/meshes/lug_bracket.msh";
+    out = crucible_inspect(mesh.c_str());
+    EXPECT_EQ(out.exit_code, 0) << (out.json ? out.json : "");
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("status").as_string(), "ok");
+        EXPECT_TRUE(v.at("mesh").at("dofs").as_double() > 0.0);
+    }
+    crucible_output_free(&out);
+
+    std::string missing_mesh = "/definitely/missing_mesh_c_api.msh";
+    out = crucible_inspect(missing_mesh.c_str());
+    EXPECT_EQ(out.exit_code, 7);
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("error").at("code").as_string(), "io_error");
+    }
+    crucible_output_free(&out);
+
+    std::string dir = test_tmp_dir("c_api");
+    std::string out_dir = dir + "/run";
+    std::string job_path = dir + "/job.json";
+    {
+        std::ofstream f(job_path);
+        f << "{\"schema_version\":1,\"name\":\"c_api_job\",\"mesh\":\"" << mesh << "\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":7.17e10,\"nu\":0.33,\"rho\":2810,\"thickness\":0.016},"
+             "\"boundary_conditions\":["
+             "{\"type\":\"constraint\",\"set\":\"fixed_base\"},"
+             "{\"type\":\"force\",\"set\":\"pin_bore\",\"components\":[0,-1000,0]}],"
+             "\"output_dir\":\"" << out_dir << "\",\"vtk\":false}";
+    }
+    out = crucible_validate(job_path.c_str());
+    EXPECT_EQ(out.exit_code, 0) << (out.json ? out.json : "");
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_TRUE(v.at("valid").as_bool());
+    }
+    crucible_output_free(&out);
+
+    out = crucible_plan(job_path.c_str());
+    EXPECT_EQ(out.exit_code, 0) << (out.json ? out.json : "");
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("status").as_string(), "ok");
+        EXPECT_TRUE(v.contains("budget"));
+    }
+    crucible_output_free(&out);
+
+    out = crucible_run(job_path.c_str());
+    EXPECT_EQ(out.exit_code, 0) << (out.json ? out.json : "");
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("verdict").as_string(), "verified");
+    }
+    crucible_output_free(&out);
+
+    out = crucible_result(out_dir.c_str());
+    EXPECT_EQ(out.exit_code, 0) << (out.json ? out.json : "");
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("verdict").as_string(), "verified");
+        EXPECT_EQ(v.at("fields_hash").as_string().rfind("sha256:", 0), 0u);
+    }
+    crucible_output_free(&out);
+
+    std::string bad_job = dir + "/bad.json";
+    {
+        std::ofstream f(bad_job);
+        f << "{\"schema_version\":1,\"name\":\"bad\",\"unknown_field\":1}";
+    }
+    out = crucible_validate(bad_job.c_str());
+    EXPECT_EQ(out.exit_code, 3);
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("error").at("code").as_string(), "schema_error");
+    }
+    crucible_output_free(&out);
+    fs::remove_all(dir);
+}
+
+TEST(CApiTest, CancelStopsActiveRunFailClosed) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("c_api_cancel");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 120, 40);
+    m.mat = Material::steel();
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+
+    std::string out_dir = dir + "/run";
+    std::string job_path = dir + "/job.json";
+    {
+        std::ofstream f(job_path);
+        f << "{\"schema_version\":1,\"name\":\"c_api_cancel\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cg\",\"preconditioner\":\"jacobi\","
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array([&] {
+                 std::vector<int> v;
+                 for (int i = 0; i < m.num_nodes(); ++i)
+                     if (std::abs(m.nodes[i].x) < 1e-12) v.push_back(i);
+                 return v;
+             }())
+          << "},{\"type\":\"force\",\"nodes\":["
+          << (m.num_nodes() - 1)
+          << "],\"components\":[0,-1000]}],"
+             "\"output_dir\":\"" << out_dir << "\",\"vtk\":false}";
+    }
+
+    crucible_output out{};
+    std::thread runner([&] { out = crucible_run(job_path.c_str()); });
+    const fs::path status_path = cli::status_sidecar_path(out_dir);
+    bool saw_status = false;
+    for (int i = 0; i < 5000; ++i) {
+        if (fs::exists(status_path)) { saw_status = true; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    crucible_cancel();
+    runner.join();
+    ASSERT_TRUE(saw_status) << "status sidecar was not written";
+    EXPECT_EQ(out.exit_code, 5);
+    ASSERT_NE(out.json, nullptr);
+    {
+        json::Value v = json::Value::parse(out.json);
+        EXPECT_EQ(v.at("error").at("code").as_string(), "cancelled");
+    }
+    crucible_output_free(&out);
+    // A second cancel with no active run is a no-op.
+    crucible_cancel();
+    fs::remove_all(dir);
+}
+
+TEST(InspectScaffoldTest, LugTemplateValidatesAndNoSetMeshUsesExplicitNodes) {
+    namespace fs = std::filesystem;
+    std::string src = CRUCIBLE_SOURCE_DIR;
+    std::string mesh = src + "/examples/meshes/lug_bracket.msh";
+    json::Value info = job::inspect(mesh, true);
+    ASSERT_TRUE(info.contains("scaffold"));
+    const json::Value& sc = info.at("scaffold");
+    EXPECT_EQ(sc.at("job_template").at("analysis").as_string(), "static");
+    bool has_static = false;
+    for (const auto& opt : sc.at("analysis_options").items()) {
+        if (opt.as_string() == "static") has_static = true;
+    }
+    EXPECT_TRUE(has_static);
+    EXPECT_EQ(sc.at("job_template").at("boundary_conditions").items()[0].at("set").as_string(),
+              "fixed_base");
+
+    std::string dir = test_tmp_dir("scaffold_lug");
+    std::string job_path = dir + "/job.json";
+    {
+        std::ofstream f(job_path);
+        f << sc.at("job_template").dump(true);
+    }
+    job::Job j = job::load_job(job_path);
+    Mesh loaded = job::load_mesh(j);
+    job::validate_job(j, loaded);
+
+    // Mesh without physical groups gets explicit-node selectors.
+    auto q = mesh::generate_structured_quad(1.0, 0.25, 4, 2);
+    q.mat = Material::steel();
+    std::string meshes = dir + "/quad.json";
+    postprocess::write_mesh_json(meshes, q);
+    json::Value qinfo = job::inspect(meshes, true);
+    const json::Value& qsc = qinfo.at("scaffold");
+    EXPECT_TRUE(qsc.at("selectors").at("node").items().empty());
+    const auto& qbcs = qsc.at("job_template").at("boundary_conditions").items();
+    ASSERT_GE(qbcs.size(), 2u);
+    EXPECT_TRUE(qbcs[0].contains("nodes"));
+    EXPECT_TRUE(qbcs[1].contains("nodes"));
+    std::string qjob = dir + "/qjob.json";
+    {
+        std::ofstream f(qjob);
+        f << qsc.at("job_template").dump(true);
+    }
+    job::Job qj = job::load_job(qjob);
+    Mesh qm = job::load_mesh(qj);
+    job::validate_job(qj, qm);
+    fs::remove_all(dir);
+}
+
+static std::set<std::string> object_key_set(const json::Value& obj) {
+    std::set<std::string> keys;
+    for (const auto& kv : obj.obj_val) keys.insert(kv.first);
+    return keys;
+}
+
+static std::set<std::string> string_list_set(const json::Value& arr) {
+    std::set<std::string> values;
+    for (const auto& v : arr.items()) values.insert(v.as_string());
+    return values;
+}
+
+static std::string read_text_file(const std::string& path) {
+    std::ifstream f(path);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+TEST(SchemaDriftTest, SchemaLoaderRegistryAndDocsStayAligned) {
+    namespace fs = std::filesystem;
+    std::string src = CRUCIBLE_SOURCE_DIR;
+    json::Value schema = json::Value::parse_file(src + "/schema/job-v1.schema.json");
+    const json::Value& props = schema.at("properties");
+
+    std::set<std::string> schema_keys = object_key_set(props);
+    std::set<std::string> loader_keys(job::allowed_job_keys().begin(),
+                                      job::allowed_job_keys().end());
+    EXPECT_EQ(schema_keys, loader_keys);
+
+    auto set_of = [](const std::vector<std::string>& v) {
+        return std::set<std::string>(v.begin(), v.end());
+    };
+    EXPECT_EQ(object_key_set(schema.at("$defs").at("material").at("properties")),
+              set_of(job::allowed_material_keys()));
+    EXPECT_EQ(object_key_set(schema.at("$defs").at("bc").at("properties")),
+              set_of(job::allowed_bc_keys()));
+    EXPECT_EQ(object_key_set(props.at("resources").at("properties")),
+              set_of(job::allowed_resources_keys()));
+    EXPECT_EQ(object_key_set(props.at("verification").at("properties")),
+              set_of(job::allowed_verification_keys()));
+
+    // The job schema enumerates exactly the stable callable analyses.
+    std::set<std::string> schema_analyses = string_list_set(props.at("analysis").at("enum"));
+    std::set<std::string> registry_analyses;
+    for (const auto& a : registry::analyses()) {
+        if (a.callable && a.maturity == "stable") registry_analyses.insert(a.id);
+    }
+    EXPECT_EQ(schema_analyses, registry_analyses);
+
+    // Registry schema paths exist and the schema directory has no orphan files.
+    for (const char* rel : {registry::JOB_SCHEMA, registry::RESULT_SCHEMA,
+                            registry::CONVERGENCE_SCHEMA}) {
+        EXPECT_TRUE(fs::exists(fs::path(src) / rel)) << rel;
+    }
+    std::set<std::string> expected_schema_files = {
+        fs::path(registry::JOB_SCHEMA).filename().string(),
+        fs::path(registry::RESULT_SCHEMA).filename().string(),
+        fs::path(registry::CONVERGENCE_SCHEMA).filename().string()};
+    std::set<std::string> actual_schema_files;
+    for (const auto& entry : fs::directory_iterator(fs::path(src) / "schema")) {
+        if (entry.is_regular_file()) actual_schema_files.insert(entry.path().filename().string());
+    }
+    EXPECT_EQ(actual_schema_files, expected_schema_files);
+
+    // Docs mention every registry command and every registered error code.
+    std::string usage_doc = read_text_file(src + "/docs/agent-usage.md");
+    std::string skill_doc = read_text_file(src + "/SKILL.md");
+    for (const auto& c : registry::commands()) {
+        EXPECT_NE(usage_doc.find("crucible " + c.name), std::string::npos)
+            << "docs/agent-usage.md missing command " << c.name;
+        if (c.mcp_exposed) {
+            EXPECT_NE(skill_doc.find(c.name), std::string::npos)
+                << "SKILL.md missing MCP-exposed command " << c.name;
+        }
+    }
+    for (const auto& code : registry::error_codes()) {
+        EXPECT_NE(usage_doc.find(code), std::string::npos)
+            << "docs/agent-usage.md missing error code " << code;
+    }
 }
 
 // ==========================================================================

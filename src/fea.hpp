@@ -261,7 +261,7 @@ inline COOMatrix assemble(const Mesh& m, IntegrationType integration) {
 }
 
 inline COOMatrix assemble(const Mesh& m) {
-    return assemble(m, g_integration);
+    return assemble(m, IntegrationType::FULL);
 }
 
 // ------------------------------------------------------------------
@@ -286,7 +286,7 @@ inline double compute_penalty(const COOMatrix& K) {
 // ------------------------------------------------------------------
 inline void apply_dirichlet_penalty(COOMatrix& K, const Mesh& m, double penalty) {
     for (const auto& bc : m.dirichlet) {
-        int dof = dof_index(bc.node, bc.dof);
+        int dof = m.dof_index(bc.node, bc.dof);
         K.add(dof, dof, penalty);
     }
 }
@@ -364,7 +364,7 @@ inline std::vector<double> build_rhs(const Mesh& m) {
 // ------------------------------------------------------------------
 inline void modify_rhs_dirichlet(std::vector<double>& f, const Mesh& m, double penalty) {
     for (const auto& bc : m.dirichlet) {
-        int dof = dof_index(bc.node, bc.dof);
+        int dof = m.dof_index(bc.node, bc.dof);
         f[dof] += penalty * bc.value;
     }
 }
@@ -746,10 +746,11 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
 
 inline SolveResult solve(Mesh& m, bool use_cg = false,
     preconditioners::PreconditionerType prec_type =
-        preconditioners::PreconditionerType::JACOBI) {
+        preconditioners::PreconditionerType::JACOBI,
+    IntegrationType integration = IntegrationType::FULL) {
 
     SolverConfig config;
-    config.integration = g_integration;
+    config.integration = integration;
     config.bc_mode = BCEnforcement::ELIMINATION;
     config.prec = prec_type;
     if (use_cg) {
@@ -893,11 +894,11 @@ inline ContactSolveResult solve_with_contact(
         double gap, nx, ny, xi;
         contact::find_nearest_segment(sn, m.nodes, master, gap, nx, ny, xi);
         // Apply displacement to get deformed position
-        double deformed_x = m.nodes[sn].x + u[dof_index(sn, 0)];
-        double deformed_y = m.nodes[sn].y + u[dof_index(sn, 1)];
+        double deformed_x = m.nodes[sn].x + u[m.dof_index(sn, 0)];
+        double deformed_y = m.nodes[sn].y + u[m.dof_index(sn, 1)];
         // Recompute gap with deformed configuration
         // (simplified: just check original gap + displacement in normal direction)
-        double disp_normal = u[dof_index(sn, 0)] * nx + u[dof_index(sn, 1)] * ny;
+        double disp_normal = u[m.dof_index(sn, 0)] * nx + u[m.dof_index(sn, 1)] * ny;
         double final_gap = gap + disp_normal;
         if (final_gap < max_penetration) {
             max_penetration = final_gap;
@@ -914,9 +915,9 @@ inline ContactSolveResult solve_with_contact(
     // Report
     double max_disp = 0.0;
     for (int i = 0; i < m.num_nodes(); ++i) {
-        double ux = u[dof_index(i, 0)];
-        double uy = u[dof_index(i, 1)];
-        double uz = (g_dim == 3) ? u[dof_index(i, 2)] : 0.0;
+        double ux = u[m.dof_index(i, 0)];
+        double uy = u[m.dof_index(i, 1)];
+        double uz = (m.effective_dim() == 3) ? u[m.dof_index(i, 2)] : 0.0;
         double d = std::sqrt(ux * ux + uy * uy + uz * uz);
         if (d > max_disp) max_disp = d;
     }

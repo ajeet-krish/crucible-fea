@@ -249,10 +249,11 @@ inline BucklingResult linear_buckling(
     const std::vector<double>& u_ref,
     int num_modes = 3,
     int max_iter = 80,
-    double tol = 1e-7) {
+    double tol = 1e-7,
+    IntegrationType integration = IntegrationType::FULL) {
 
     const int ndof = m.num_dofs();
-    auto K_csr = fea::assemble(m).to_csr();
+    auto K_csr = fea::assemble(m, integration).to_csr();
     CSRMatrix Kg_csr = (m.num_tet10s() > 0)
         ? assemble_geometric_stiffness_t10(m, u_ref)
         : assemble_geometric_stiffness_q4(m, u_ref);

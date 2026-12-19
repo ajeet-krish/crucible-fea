@@ -521,8 +521,8 @@ inline std::vector<AdaptSample> adaptive_loop(
         // 5. Extract QoI (max displacement)
         double max_disp = 0.0;
         for (int i = 0; i < m.num_nodes(); ++i) {
-            double ux = result.displacement[dof_index(i, 0)];
-            double uy = result.displacement[dof_index(i, 1)];
+            double ux = result.displacement[m.dof_index(i, 0)];
+            double uy = result.displacement[m.dof_index(i, 1)];
             double d = std::sqrt(ux * ux + uy * uy);
             if (d > max_disp) max_disp = d;
         }

@@ -25,6 +25,7 @@ BUDGETS_BYTES = {
     "result_summary": 6000,
     "check": 3000,
     "inspect": 2000,
+    "inspect_scaffold": 9000,
     "validate": 1500,
     "plan": 3000,
     "report": 2000,
@@ -39,6 +40,7 @@ BUDGETS_TOKENS = {
     "run_summary": 2500,
     "result_summary": 1000,
     "check": 500,
+    "inspect_scaffold": 2500,
     "mcp_tools_list": 3000,
     "mcp_run_summary": 2500,
     "routine_workflow": 5800,
@@ -180,6 +182,7 @@ def main():
             "capabilities_compact": ["capabilities"],
             "capabilities_full": ["capabilities", "--all"],
             "inspect": ["inspect", mesh],
+            "inspect_scaffold": ["inspect", mesh, "--scaffold"],
             "validate": ["validate", ref_job],
             "plan": ["plan", ref_job],
             "run_summary": [

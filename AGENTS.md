@@ -58,10 +58,11 @@ the companion `FEA-studies` repository and consume a tagged product release.
   a public dependency in the package config.
 
 ## Tests and verification checklist
-- 130 Google Tests in `tests/fea_test.cpp` cover kernel elements, solvers,
+- 134 Google Tests in `tests/fea_test.cpp` cover kernel elements, solvers,
   preconditioners, thermal, modal, verification and fail-closed negative cases,
-  registry completeness, loader honesty, explanation coverage, report rendering
-  from result alone, drift, deterministic CLI rerun, plots and MCP.
+  registry completeness, schema/docs drift, loader honesty, explanation coverage,
+  report rendering from result alone, drift, deterministic CLI rerun, plots, MCP,
+  scaffold and C ABI.
 - Product CI runs build, CTest, example verified run smoke check and
   install/export smoke check on Ubuntu and macOS.
 - When changing solver behavior, keep the example jobs verified and rerun the

@@ -405,7 +405,7 @@ inline NewmarkResult newmark_beta(
     }
 
     for (const auto& bc : m.dirichlet) {
-        int dof = dof_index(bc.node, bc.dof);
+        int dof = m.dof_index(bc.node, bc.dof);
         M_coo.add(dof, dof, penalty);
         K_coo.add(dof, dof, penalty);
         f_ext[dof] = penalty * bc.value;
@@ -481,7 +481,7 @@ inline NewmarkResult newmark_beta(
 
         // Apply Dirichlet BCs to RHS
         for (const auto& bc : m.dirichlet) {
-            int dof = dof_index(bc.node, bc.dof);
+            int dof = m.dof_index(bc.node, bc.dof);
             f_eff[dof] = penalty * bc.value;
         }
 

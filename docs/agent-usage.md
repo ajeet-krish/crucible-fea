@@ -14,6 +14,9 @@ the run directory. `--pretty` is for humans and costs more tokens.
   default (commands, stable analyses, planned ids, profiles, exits, error
   codes, verdicts, V&V packs). Add `--all` for the full registry including
   planned analyses and MCP tool schemas, or `--section <name>` for one section.
+  `crucible version` prints the CLI version and schema version. `crucible list`
+  and `crucible bench <name>` drive legacy built-in benchmark drivers and are
+  not part of the job contract.
 - Units: SI is the default and canonical unit system (m, kg, s, N, Pa, K,
   W/m2K). Static and modal jobs may declare `"units": "mm-t-s"` (mm, tonne, s,
   N, MPa, t/mm3); inputs are converted to SI for solving and original plus
@@ -48,7 +51,11 @@ the run directory. `--pretty` is for humans and costs more tokens.
    ```
 
    The reply lists nodes, elements by type, DOFs, bounding box, physical sets
-   with counts, and any skipped/unsupported elements.
+   with counts, and any skipped/unsupported elements. Add `--scaffold` to
+   include `analysis_options`, sorted `selectors` and a `job_template` using
+   discovered sets (or explicit extreme nodes when the mesh has no sets); the
+   template validates as-is for the default `static` analysis and is a
+   starting point for material, loads and alternate analyses.
 
 3. Write a job JSON next to the mesh (or reference it relatively), then:
 
@@ -251,10 +258,10 @@ Exit code is 0 only when all jobs succeed.
 
 `crucible mcp` starts a stdio JSON-RPC MCP server over the same contract. Tool
 names, descriptions and input schemas are generated from the capability
-registry at runtime; nothing is hand-maintained. P0 tools: `version`,
-`capabilities`, `inspect`, `validate`, `plan`, `run`, `result`, `report`.
-`status` appears when its planned P1 command ships; `check` and `vv` are
-currently CLI-first and not exposed through MCP.
+registry at runtime; nothing is hand-maintained. MCP exposes `version`,
+`capabilities`, `inspect`, `validate`, `plan`, `run`, `result` and `report`.
+`check`, `convergence`, `status`, `vv` and `batch` are CLI-first and not
+exposed through MCP.
 
 Each tool call returns one compact JSON payload in `content[].text`;
 `structuredContent` is intentionally omitted now to avoid sending every
@@ -369,8 +376,7 @@ available at build time, with a std-only stored-block fallback.
 `crucible vv` lists validated scope packs and benchmark metadata;
 `crucible vv --run` runs the built-in code-verification benchmarks (patch
 test, linear thermal gradient, slender cantilever modal frequency, reaction
-balance and synthetic GCI recovery) and returns 0 only when all pass. `status`
-remains planned and returns `not_supported` with a hint.
+balance and synthetic GCI recovery) and returns 0 only when all pass.
 
 ## Convergence study and GCI
 
@@ -411,6 +417,30 @@ code is 0 for pass and 1 for fail or unknown. Output includes observed order,
 refinement ratios, Richardson value, relative and absolute GCI, relative fine
 change, monotonic and oscillatory flags, level results and criteria margins.
 
+## C ABI and Python wrapper
+
+`src/crucible_c.h` declares ABI version 1 (`CRUCIBLE_ABI_VERSION`) with
+synchronous functions `crucible_inspect`, `crucible_validate`,
+`crucible_plan`, `crucible_run`, `crucible_result`, `crucible_cancel`,
+`crucible_abi_version`, `crucible_version` and `crucible_output_free`. Each
+call runs the same in-process CLI contract and returns the compact JSON text
+and exit code; this layer adds no validation rules. Calls in one process are
+serialized because stdout is captured while a call runs. `crucible_cancel`
+requests cancellation of the active C ABI run and the run fails closed with
+error code `cancelled` and no partially published output. The header is
+installed with the library; link `crucible_fea` and include `crucible_c.h`.
+
+The thin Python package under `python/` (install with `pip install ./python`)
+wraps the CLI executable directly with standard-library subprocess calls and
+typed parsing (`Crucible`, `RunOutcome`, `CheckOutcome`, `CrucibleError`).
+Set `CRUCIBLE_EXE` or pass `executable=` when `crucible` is not on `PATH`.
+The wrapper forwards arguments and parses exit codes and JSON without adding
+validation rules; `run` defaults to the CLI default output and accepts
+`summary=True`; `check` returns the pass/fail/unknown outcome for exit 0 or 1.
+Run the wrapper tests with
+`CRUCIBLE_EXE=$PWD/build/crucible python3 -m unittest discover -s python/tests -v`
+and see `python/examples/batch_study.py` for a batch study example.
+
 ## Current limits
 
 - Static and modal accept SI or mm-t-s; thermal accepts SI only.
@@ -431,4 +461,6 @@ change, monotonic and oscillatory flags, level results and criteria margins.
   active convergence calculation lives in `src/convergence_analysis.hpp`.
 - Progress events are phase-level; direct factorization runs without internal
   interrupt callbacks and is checked between phases.
-- No GPU compute, no WASM, no in-process concurrent solves.
+- C ABI calls are serialized per process because stdout is captured; use
+  batch or separate processes for concurrent runs. There is no GPU compute or
+  WASM target.

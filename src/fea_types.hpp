@@ -14,22 +14,6 @@
 // FINITE ELEMENT ANALYSIS -- Type definitions and global config
 // ==========================================================================
 
-// Mesh dimensions (runtime variables, set by entry point)
-inline int g_nx = 20;
-inline int g_ny = 20;
-
-// Spatial dimension (2 or 3, set by entry point)
-inline int g_dim = 2;
-
-// Degrees of freedom per node (2D: u_x, u_y; 3D: u_x, u_y, u_z)
-inline int DOF_PER_NODE = 2;
-
-// Set dimension and DOFs atomically
-inline void set_dimension(int dim) {
-    g_dim = dim;
-    DOF_PER_NODE = dim;
-}
-
 // Element type selection
 enum class ElementType { BAR, Q4, T3 };
 
@@ -76,12 +60,6 @@ inline const char* case_name(CaseType c) {
     }
     return "unknown";
 }
-
-// Global config (inline globals like LBM-2D)
-inline CaseType g_case = CaseType::CANTILEVER;
-inline AnalysisType g_analysis = AnalysisType::STATIC;
-inline PlaneType g_plane = PlaneType::STRESS;
-inline IntegrationType g_integration = IntegrationType::FULL;
 
 // Convert IntegrationType to string
 inline const char* integration_name(IntegrationType t) {
@@ -281,7 +259,7 @@ struct Mesh {
             !tri_elements.empty() || !bar_elements.empty()) {
             return 2;
         }
-        return (g_dim == 3) ? 3 : 2;
+        return dim;
     }
 
     int dof_index(int node, int comp) const {
@@ -291,13 +269,6 @@ struct Mesh {
     int num_dofs() const { return num_nodes() * effective_dim(); }
     bool is_3d() const { return effective_dim() == 3; }
 };
-
-// ------------------------------------------------------------------
-// Helper: DOF index for node i, component d (0=x, 1=y, 2=z)
-// ------------------------------------------------------------------
-inline int dof_index(int node, int dof) {
-    return node * DOF_PER_NODE + dof;
-}
 
 // ------------------------------------------------------------------
 // JSON parsing helpers (minimal, no external library)

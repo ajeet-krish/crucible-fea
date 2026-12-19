@@ -33,6 +33,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Python wrapper tests
+        env:
+          CRUCIBLE_EXE: ${{ github.workspace }}/build/crucible
+        run: python3 -m unittest discover -s python/tests -v
+
       - name: Agent token budget probe
         run: |
           python3 -m pip install --quiet tiktoken
@@ -57,4 +62,5 @@ jobs:
           cmake --install build --prefix "$PWD/build/install"
           test -f build/install/lib/cmake/crucible-fea/crucible-fea-config.cmake
           test -f build/install/include/crucible/fea.hpp
+          test -f build/install/include/crucible/crucible_c.h
           test -x build/install/bin/crucible

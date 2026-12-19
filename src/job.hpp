@@ -15,6 +15,8 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <tuple>
+#include <unordered_set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -109,6 +111,55 @@ inline void check_allowed(const json::Value& obj, const std::string& field,
                      list_keys(std::vector<std::string>(allowed.begin(), allowed.end())));
         }
     }
+}
+
+inline void check_allowed(const json::Value& obj, const std::string& field,
+                          const std::vector<std::string>& allowed) {
+    for (const auto& kv : obj.obj_val) {
+        bool ok = false;
+        for (const auto& a : allowed) {
+            if (kv.first == a) { ok = true; break; }
+        }
+        if (!ok) {
+            fail(3, "schema_error", field + "." + kv.first,
+                 "unknown property '" + kv.first + "' in '" + field + "'",
+                 "allowed properties: " + list_keys(allowed));
+        }
+    }
+}
+
+inline const std::vector<std::string>& allowed_job_keys() {
+    static const std::vector<std::string> v = {
+        "schema_version", "name", "description", "mesh", "units", "analysis",
+        "material", "volume_materials", "plane", "integration", "bc", "solver",
+        "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes",
+        "heat_source", "boundary_conditions", "resources", "output_dir", "overwrite",
+        "vtk", "experimental", "verification", "acceptance_criteria"};
+    return v;
+}
+
+inline const std::vector<std::string>& allowed_material_keys() {
+    static const std::vector<std::string> v = {
+        "E", "nu", "rho", "thickness", "alpha", "k", "cp"};
+    return v;
+}
+
+inline const std::vector<std::string>& allowed_bc_keys() {
+    static const std::vector<std::string> v = {
+        "type", "set", "nodes", "all", "dofs", "value", "components", "h", "T_inf"};
+    return v;
+}
+
+inline const std::vector<std::string>& allowed_resources_keys() {
+    static const std::vector<std::string> v = {
+        "profile", "threads", "memory_mb", "timeout_s", "force"};
+    return v;
+}
+
+inline const std::vector<std::string>& allowed_verification_keys() {
+    static const std::vector<std::string> v = {
+        "residual_tolerance", "equilibrium_tolerance", "energy_tolerance"};
+    return v;
 }
 
 inline std::string req_string(const json::Value& obj, const std::string& key,
@@ -280,7 +331,7 @@ struct Job {
 inline Material parse_material(const json::Value& obj, const std::string& field,
                                const Material& base) {
     check_object(obj, field);
-    check_allowed(obj, field, {"E", "nu", "rho", "thickness", "alpha", "k", "cp"});
+    check_allowed(obj, field, allowed_material_keys());
     Material m = base;
     if (obj.contains("E")) m.E = opt_number(obj, "E", field, m.E, true);
     if (obj.contains("nu")) m.nu = opt_number(obj, "nu", field, m.nu, true);
@@ -327,12 +378,7 @@ inline Job load_job(const std::string& job_path) {
         fail(3, "schema_error", "job", "job JSON must be an object",
              "see schema/job-v1.schema.json");
     }
-    check_allowed(root, "job",
-                  {"schema_version", "name", "description", "mesh", "units", "analysis",
-                   "material", "volume_materials", "plane", "integration", "bc", "solver",
-                   "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes", "heat_source",
-                   "boundary_conditions", "resources", "output_dir", "overwrite", "vtk",
-                   "experimental", "verification", "acceptance_criteria"});
+    check_allowed(root, "job", allowed_job_keys());
 
     const long long sv = opt_int(root, "schema_version", "job", 0, true);
     if (sv != SCHEMA_VERSION) {
@@ -541,8 +587,7 @@ inline Job load_job(const std::string& job_path) {
 
     if (const json::Value* ver = root.find("verification")) {
         check_object(*ver, "job.verification");
-        check_allowed(*ver, "job.verification",
-                      {"residual_tolerance", "equilibrium_tolerance", "energy_tolerance"});
+        check_allowed(*ver, "job.verification", allowed_verification_keys());
         if (ver->contains("residual_tolerance")) {
             j.has_residual_tol = true;
             j.residual_tol = opt_number(*ver, "residual_tolerance", "job.verification", 0.0, true);
@@ -607,8 +652,7 @@ inline Job load_job(const std::string& job_path) {
     const json::Value* res = root.find("resources");
     if (res) {
         check_object(*res, "job.resources");
-        check_allowed(*res, "job.resources",
-                      {"profile", "threads", "memory_mb", "timeout_s", "force"});
+        check_allowed(*res, "job.resources", allowed_resources_keys());
         const std::string p = opt_string(*res, "profile", "job.resources", "balanced");
         if (!runtime::parse_profile(p, j.profile))
             fail(3, "schema_error", "job.resources.profile", "unknown profile '" + p + "'",
@@ -634,9 +678,7 @@ inline Job load_job(const std::string& job_path) {
             const std::string field = "job.boundary_conditions[" + std::to_string(i) + "]";
             const json::Value& b = bcs->arr_val[i];
             check_object(b, field);
-            check_allowed(b, field,
-                          {"type", "set", "nodes", "all", "dofs", "value", "components",
-                           "h", "T_inf"});
+            check_allowed(b, field, allowed_bc_keys());
             BCSpec spec;
             spec.field = field;
             spec.type = req_string(b, "type", field);
@@ -851,7 +893,165 @@ inline json::Value mesh_info_json(const Mesh& m, const Job* j = nullptr) {
     return info;
 }
 
-inline json::Value inspect(const std::string& mesh_path) {
+inline std::vector<std::string> sorted_string_keys(const auto& map) {
+    std::vector<std::string> keys;
+    keys.reserve(map.size());
+    for (const auto& kv : map) keys.push_back(kv.first);
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+inline std::vector<std::string> scaffold_analysis_options(const Mesh& m) {
+    std::vector<std::string> opts;
+    const long long supported =
+        static_cast<long long>(m.num_quads()) + m.num_quad8s() + m.num_tris() +
+        m.num_bars() + m.num_hexes() + m.num_tets() + m.num_tet10s();
+    if (supported == 0) return opts;
+    opts.push_back("static");
+    const bool has_modal_mass = m.num_quads() > 0 || m.num_tets() > 0 || m.num_tet10s() > 0;
+    const bool modal_unsupported = m.num_quad8s() > 0 || m.num_tris() > 0 ||
+                                   m.num_bars() > 0 || m.num_hexes() > 0;
+    if (has_modal_mass && !modal_unsupported) opts.push_back("modal");
+    if (m.effective_dim() == 2) {
+        const long long other = static_cast<long long>(m.num_quad8s()) + m.num_tris() +
+                                m.num_bars() + m.num_hexes() + m.num_tets() + m.num_tet10s();
+        if (m.num_quads() > 0 && other == 0) opts.push_back("thermal");
+    } else {
+        const long long other = static_cast<long long>(m.num_quads()) + m.num_quad8s() +
+                                m.num_tris() + m.num_bars() + m.num_hexes() + m.num_tets();
+        if (m.num_tet10s() > 0 && other == 0) opts.push_back("thermal");
+    }
+    return opts;
+}
+
+inline json::Value build_scaffold(const Mesh& m, const std::filesystem::path& mesh_abs) {
+    json::Value sc = json::Value::object();
+    std::vector<std::string> options = scaffold_analysis_options(m);
+    json::Value opts = json::Value::array();
+    for (const auto& o : options) opts.push(json::Value::string(o));
+    sc.set("analysis_options", std::move(opts));
+
+    const int dim = m.effective_dim();
+    const int n = m.num_nodes();
+    std::vector<std::string> node_sets = sorted_string_keys(m.node_sets);
+    std::vector<std::string> surface_sets = sorted_string_keys(m.surface_sets);
+    std::vector<std::string> volume_sets = sorted_string_keys(m.volume_sets);
+
+    json::Value sets = json::Value::object();
+    auto array_of = [](const std::vector<std::string>& keys) {
+        json::Value a = json::Value::array();
+        for (const auto& k : keys) a.push(json::Value::string(k));
+        return a;
+    };
+    sets.set("node", array_of(node_sets));
+    sets.set("surface", array_of(surface_sets));
+    sets.set("volume", array_of(volume_sets));
+    sc.set("selectors", std::move(sets));
+
+    if (options.empty() || n == 0) {
+        sc.set("note", json::Value::string(
+            "no supported elements; scaffold template is omitted"));
+        return sc;
+    }
+
+    // Extreme-node fallback selectors for meshes without physical groups.
+    int fixed_node = 0;
+    int load_node = 0;
+    for (int i = 1; i < n; ++i) {
+        const auto& a = m.nodes[static_cast<size_t>(i)];
+        const auto& f = m.nodes[static_cast<size_t>(fixed_node)];
+        if (std::tie(a.x, a.y, a.z) < std::tie(f.x, f.y, f.z)) fixed_node = i;
+        const auto& l = m.nodes[static_cast<size_t>(load_node)];
+        if (std::tie(a.x, a.y, a.z) > std::tie(l.x, l.y, l.z)) load_node = i;
+    }
+
+    auto components_json = [&]() {
+        json::Value c = json::Value::array();
+        c.push(json::Value::number(0.0));
+        c.push(json::Value::number(-1000.0));
+        if (dim == 3) c.push(json::Value::number(0.0));
+        return c;
+    };
+
+    json::Value template_job = json::Value::object();
+    template_job.set("schema_version", json::Value::number(SCHEMA_VERSION));
+    std::string stem = mesh_abs.stem().string();
+    if (stem.empty()) stem = "job";
+    template_job.set("name", json::Value::string(stem + "_static"));
+    template_job.set("mesh", json::Value::string(mesh_abs.string()));
+    template_job.set("units", json::Value::string("SI"));
+    template_job.set("analysis", json::Value::string("static"));
+
+    json::Value material = json::Value::object();
+    material.set("E", json::Value::number(2.0e11));
+    material.set("nu", json::Value::number(0.3));
+    material.set("rho", json::Value::number(7800.0));
+    material.set("thickness", json::Value::number(0.01));
+    template_job.set("material", std::move(material));
+
+    json::Value bcs = json::Value::array();
+    json::Value constraint = json::Value::object();
+    constraint.set("type", json::Value::string("constraint"));
+    if (!node_sets.empty()) {
+        constraint.set("set", json::Value::string(node_sets.front()));
+    } else {
+        json::Value ids = json::Value::array();
+        ids.push(json::Value::number(fixed_node));
+        constraint.set("nodes", std::move(ids));
+    }
+    bcs.push(std::move(constraint));
+
+    json::Value force = json::Value::object();
+    force.set("type", json::Value::string("force"));
+    bool have_force_selector = false;
+    if (node_sets.size() >= 2) {
+        force.set("set", json::Value::string(node_sets[1]));
+        have_force_selector = true;
+    } else if (node_sets.size() == 1) {
+        // Prefer an explicit node outside the single constraint set.
+        std::unordered_set<int> constrained;
+        auto it = m.node_sets.find(node_sets.front());
+        if (it != m.node_sets.end()) {
+            for (int id : it->second) constrained.insert(id);
+        }
+        int pick = -1;
+        for (int i = n - 1; i >= 0; --i) {
+            if (!constrained.count(i)) { pick = i; break; }
+        }
+        if (pick >= 0) {
+            json::Value ids = json::Value::array();
+            ids.push(json::Value::number(pick));
+            force.set("nodes", std::move(ids));
+            have_force_selector = true;
+        } else {
+            force.set("set", json::Value::string(node_sets.front()));
+            have_force_selector = true;
+        }
+    } else {
+        int pick = (load_node != fixed_node) ? load_node : (n > 1 ? (fixed_node + 1) % n : 0);
+        json::Value ids = json::Value::array();
+        ids.push(json::Value::number(pick));
+        force.set("nodes", std::move(ids));
+        have_force_selector = true;
+    }
+    if (have_force_selector) {
+        force.set("components", components_json());
+        bcs.push(std::move(force));
+    }
+    template_job.set("boundary_conditions", std::move(bcs));
+
+    json::Value resources = json::Value::object();
+    resources.set("profile", json::Value::string("balanced"));
+    template_job.set("resources", std::move(resources));
+    template_job.set("vtk", json::Value::boolean(false));
+    sc.set("job_template", std::move(template_job));
+    sc.set("note", json::Value::string(
+        "replace placeholder material and loads; template uses static with discovered selectors; "
+        "change analysis and boundary_conditions for modal or thermal"));
+    return sc;
+}
+
+inline json::Value inspect(const std::string& mesh_path, bool scaffold = false) {
     namespace fs = std::filesystem;
     fs::path raw(mesh_path);
     fs::path abs = fs::absolute(raw).lexically_normal();
@@ -889,6 +1089,7 @@ inline json::Value inspect(const std::string& mesh_path) {
     }
     for (const auto& w : m.loader_warnings) warnings.push(json::Value::string(w));
     out.set("warnings", std::move(warnings));
+    if (scaffold) out.set("scaffold", build_scaffold(m, abs));
     return out;
 }
 
@@ -1237,7 +1438,6 @@ inline void validate_job(const Job& j, const Mesh& m) {
 
 // Apply material and mechanical BCs to mesh (static/modal).
 inline void apply_to_mesh(const Job& j, Mesh& m) {
-    set_dimension(m.effective_dim());
     m.mat = j.material;
     m.plane = j.plane;
     if (!j.volume_materials.empty()) {

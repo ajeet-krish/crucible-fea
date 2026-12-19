@@ -65,6 +65,24 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   and H8 static, 147k DOF thermal and 95k DOF modal max-profile; modal V&V
   scope documents the validated 56k free-DOF benchmark and budget-bound
   rejection of larger unvalidated models.
+- Added `inspect <mesh> --scaffold` returning analysis options, sorted
+  selectors and a validating starter job template; exposed through MCP.
+- Removed mutable process globals from the solver contract path (dimension,
+  DOFs per node, integration, case/plane/analysis, executable path); mesh and
+  solver configuration drive all behavior, leaving the C ABI safe for
+  in-process use.
+- Added versioned C ABI header `src/crucible_c.h` (ABI version 1) with
+  `crucible_inspect`, `crucible_validate`, `crucible_plan`, `crucible_run`,
+  `crucible_result`, `crucible_cancel`, version queries and output cleanup;
+  cancellation fails closed with error code `cancelled`; added deterministic
+  C ABI tests and a C language smoke target in CTest.
+- Added thin Python CLI wrapper package under `python/` with typed
+  `RunOutcome`, `CheckOutcome` and `CrucibleError` parsing, wrapper tests in CI
+  and a batch study example; no validation logic duplicated in Python.
+- Added schema, loader, registry and documentation drift tests (schema
+  properties and nested keys, stable analysis enum, schema file inventory,
+  command/error code documentation coverage, MCP-exposed command coverage in
+  SKILL.md); added `inspect_scaffold` to the agent token budget probe.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default

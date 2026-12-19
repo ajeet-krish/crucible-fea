@@ -23,7 +23,7 @@ void print_usage() {
         << "Usage:\n"
         << "  crucible version\n"
         << "  crucible capabilities [--pretty]\n"
-        << "  crucible inspect <mesh> [--pretty]\n"
+        << "  crucible inspect <mesh> [--scaffold] [--pretty]\n"
         << "  crucible validate <job.json> [--pretty]\n"
         << "  crucible plan <job.json> [flags] [--pretty]\n"
         << "  crucible run <job.json> [flags] [--pretty]\n"
@@ -334,6 +334,7 @@ int run_bench(int argc, char* argv[]) {
 struct ParsedFlags {
     cli::CliOverrides ov;
     bool pretty = false;
+    bool scaffold = false;
     bool summary = false;
     bool all = false;
     bool run_vv = false;
@@ -356,6 +357,8 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
             pf.pretty = true;
         } else if (arg == "--summary") {
             pf.summary = true;
+        } else if (arg == "--scaffold") {
+            pf.scaffold = true;
         } else if (arg == "--all") {
             pf.all = true;
         } else if (arg == "--run") {
@@ -419,16 +422,7 @@ int dispatch(int argc, char* argv[]) {
         return 0;
     }
     const std::string cmd = argv[1];
-    {
-        std::error_code ec;
-        fs::path exe = fs::absolute(argv[0], ec);
-        if (!ec) {
-            fs::path canon = fs::weakly_canonical(exe, ec);
-            cli::g_exe_path = ec ? exe.string() : canon.string();
-        } else {
-            cli::g_exe_path = argv[0] ? argv[0] : "crucible";
-        }
-    }
+    const std::string exe_path = cli::self_executable(argv[0]);
     if (cmd == "list") {
         json::Value out = json::Value::object();
         out.set("status", json::Value::string("ok"));
@@ -458,7 +452,7 @@ int dispatch(int argc, char* argv[]) {
     if (cmd == "inspect") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "mesh", "inspect requires a mesh path");
-        return cli::inspect_command(pf.positional, pf.pretty);
+        return cli::inspect_command(pf.positional, pf.pretty, pf.scaffold);
     }
     if (cmd == "validate") {
         if (pf.positional.empty())
@@ -473,7 +467,7 @@ int dispatch(int argc, char* argv[]) {
     if (cmd == "run") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "job", "run requires a job JSON path");
-        return cli::run_job_command(pf.positional, pf.ov, pf.pretty, pf.summary);
+        return cli::run_job_command(pf.positional, pf.ov, pf.pretty, pf.summary, exe_path);
     }
     if (cmd == "result") {
         if (pf.positional.empty())
@@ -504,13 +498,13 @@ int dispatch(int argc, char* argv[]) {
         return cli::vv_command(pf.run_vv, pf.pretty);
     }
     if (cmd == "mcp") {
-        return mcp::serve_stdio();
+        return mcp::serve_stdio(exe_path);
     }
     if (cmd == "batch") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "manifest", "batch requires a manifest JSON path");
 #ifndef _WIN32
-        return cli::batch_command(pf.positional, cli::self_executable(argv[0]), pf.pretty);
+        return cli::batch_command(pf.positional, exe_path, pf.pretty);
 #else
         job::fail(2, "usage_error", "batch", "batch is supported on macOS and Linux only");
 #endif

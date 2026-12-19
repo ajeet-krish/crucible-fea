@@ -236,8 +236,8 @@ inline ContactForceResult assemble_contact_forces(
     for (const auto& pair : pairs) {
         auto [fx, fy] = compute_contact_force(pair, penalty);
 
-        int dof_x = dof_index(pair.slave_node, 0);
-        int dof_y = dof_index(pair.slave_node, 1);
+        int dof_x = pair.slave_node * 2;
+        int dof_y = pair.slave_node * 2 + 1;
 
         result.f_contact[dof_x] += fx;
         result.f_contact[dof_y] += fy;

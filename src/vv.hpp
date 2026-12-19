@@ -163,7 +163,6 @@ inline json::Value case_result(const char* id, const char* analysis, bool passed
 }
 
 inline json::Value run_static_q4_patch() {
-    set_dimension(2);
     Mesh m;
     m.mat = Material::steel();
     m.plane = PlaneType::STRESS;
@@ -197,7 +196,6 @@ inline json::Value run_static_q4_patch() {
 }
 
 inline json::Value run_thermal_q4_linear_gradient() {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(1.0, 0.5, 8, 2);
     Material mat = Material::steel();
     mat.k = 45.0;
@@ -219,7 +217,6 @@ inline json::Value run_thermal_q4_linear_gradient() {
 }
 
 inline json::Value run_modal_q4_slender_cantilever() {
-    set_dimension(2);
     const double L = 1.0, H = 0.05, t = 0.01;
     auto m = mesh::generate_structured_quad(L, H, 20, 2);
     m.mat = Material::steel();
@@ -263,7 +260,6 @@ inline json::Value run_modal_q4_slender_cantilever() {
 }
 
 inline json::Value run_static_reaction_balance() {
-    set_dimension(2);
     auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
     m.mat = Material::steel();
     m.mat.t = 0.01;

@@ -12,6 +12,9 @@
 
 namespace elements {
 
+// 2D element DOF index (two components per node).
+inline int dof2(int node, int comp) { return node * 2 + comp; }
+
 // ------------------------------------------------------------------
 // Bar element: 2-node truss element (2 DOF per node)
 // Local stiffness: k = EA/L * [[1, -1], [-1, 1]]
@@ -58,8 +61,8 @@ struct BarElement {
 
     // DOF indices for a bar element connecting nodes n1, n2
     static std::array<int, 4> dof_indices(int n1, int n2) {
-        return { dof_index(n1, 0), dof_index(n1, 1),
-                 dof_index(n2, 0), dof_index(n2, 1) };
+        return { dof2(n1, 0), dof2(n1, 1),
+                 dof2(n2, 0), dof2(n2, 1) };
     }
 };
 
@@ -181,10 +184,10 @@ struct Q4Element {
 
     // DOF indices for a Q4 element with node indices [n0, n1, n2, n3]
     static std::array<int, 8> dof_indices(const std::array<int, 4>& nodes) {
-        return { dof_index(nodes[0], 0), dof_index(nodes[0], 1),
-                 dof_index(nodes[1], 0), dof_index(nodes[1], 1),
-                 dof_index(nodes[2], 0), dof_index(nodes[2], 1),
-                 dof_index(nodes[3], 0), dof_index(nodes[3], 1) };
+        return { dof2(nodes[0], 0), dof2(nodes[0], 1),
+                 dof2(nodes[1], 0), dof2(nodes[1], 1),
+                 dof2(nodes[2], 0), dof2(nodes[2], 1),
+                 dof2(nodes[3], 0), dof2(nodes[3], 1) };
     }
 
     // Compute Jacobian determinant at a Gauss point (for validation)
@@ -461,8 +464,8 @@ struct Q8Element {
     static std::array<int, 16> dof_indices(const std::array<int, 8>& nodes) {
         std::array<int, 16> dofs;
         for (int i = 0; i < 8; ++i) {
-            dofs[2*i]   = dof_index(nodes[i], 0);
-            dofs[2*i+1] = dof_index(nodes[i], 1);
+            dofs[2*i]   = dof2(nodes[i], 0);
+            dofs[2*i+1] = dof2(nodes[i], 1);
         }
         return dofs;
     }
@@ -666,9 +669,9 @@ struct T3Element {
 
     // DOF indices for a T3 element with node indices [n0, n1, n2]
     static std::array<int, 6> dof_indices(const std::array<int, 3>& nodes) {
-        return { dof_index(nodes[0], 0), dof_index(nodes[0], 1),
-                 dof_index(nodes[1], 0), dof_index(nodes[1], 1),
-                 dof_index(nodes[2], 0), dof_index(nodes[2], 1) };
+        return { dof2(nodes[0], 0), dof2(nodes[0], 1),
+                 dof2(nodes[1], 0), dof2(nodes[1], 1),
+                 dof2(nodes[2], 0), dof2(nodes[2], 1) };
     }
 
     // Compute element area (for quality metrics)

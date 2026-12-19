@@ -535,8 +535,8 @@ inline std::vector<ElementStress> compute_all_stresses(
 
         for (int i = 0; i < 4; ++i) {
             elem_nodes[i] = m.nodes[elem[i]];
-            u_elem[2 * i]     = u[dof_index(elem[i], 0)];
-            u_elem[2 * i + 1] = u[dof_index(elem[i], 1)];
+            u_elem[2 * i]     = u[m.dof_index(elem[i], 0)];
+            u_elem[2 * i + 1] = u[m.dof_index(elem[i], 1)];
             if (has_temps) temps[i] = m.temperature[elem[i]];
         }
 
@@ -552,8 +552,8 @@ inline std::vector<ElementStress> compute_all_stresses(
 
         for (int i = 0; i < 8; ++i) {
             elem_nodes[i] = m.nodes[elem[i]];
-            u_elem[2 * i]     = u[dof_index(elem[i], 0)];
-            u_elem[2 * i + 1] = u[dof_index(elem[i], 1)];
+            u_elem[2 * i]     = u[m.dof_index(elem[i], 0)];
+            u_elem[2 * i + 1] = u[m.dof_index(elem[i], 1)];
         }
 
         stresses[m.num_quads() + e] = compute_q8_stress(elem_nodes, u_elem, m.mat, m.plane);
@@ -569,8 +569,8 @@ inline std::vector<ElementStress> compute_all_stresses(
 
         for (int i = 0; i < 3; ++i) {
             elem_nodes[i] = m.nodes[elem[i]];
-            u_elem[2 * i]     = u[dof_index(elem[i], 0)];
-            u_elem[2 * i + 1] = u[dof_index(elem[i], 1)];
+            u_elem[2 * i]     = u[m.dof_index(elem[i], 0)];
+            u_elem[2 * i + 1] = u[m.dof_index(elem[i], 1)];
             if (has_temps) temps[i] = m.temperature[elem[i]];
         }
 
@@ -782,15 +782,15 @@ inline void write_displacement_json(
     f << std::fixed << std::setprecision(6);
     f << "{\n";
     f << "  \"num_nodes\": " << m.num_nodes() << ",\n";
-    f << "  \"dim\": " << g_dim << ",\n";
+    f << "  \"dim\": " << m.effective_dim() << ",\n";
     f << "  \"nodes\": [\n";
     for (int i = 0; i < m.num_nodes(); ++i) {
         f << "    {\"x\": " << m.nodes[i].x
           << ", \"y\": " << m.nodes[i].y
           << ", \"z\": " << m.nodes[i].z
-          << ", \"ux\": " << u[dof_index(i, 0)]
-          << ", \"uy\": " << u[dof_index(i, 1)]
-          << ", \"uz\": " << ((g_dim == 3) ? u[dof_index(i, 2)] : 0.0) << "}";
+          << ", \"ux\": " << u[m.dof_index(i, 0)]
+          << ", \"uy\": " << u[m.dof_index(i, 1)]
+          << ", \"uz\": " << ((m.effective_dim() == 3) ? u[m.dof_index(i, 2)] : 0.0) << "}";
         if (i < m.num_nodes() - 1) f << ",";
         f << "\n";
     }
@@ -812,7 +812,7 @@ inline void write_stress_json(
     f << std::fixed << std::setprecision(6);
     f << "{\n";
     f << "  \"num_elements\": " << total_elements << ",\n";
-    f << "  \"dim\": " << g_dim << ",\n";
+    f << "  \"dim\": " << m.effective_dim() << ",\n";
     f << "  \"elements\": [\n";
     for (int i = 0; i < total_elements; ++i) {
         f << "    {\"sigma_xx\": " << stresses[i].sigma_xx
@@ -846,9 +846,9 @@ inline void write_meta_json(
     // Find max displacement
     double max_disp = 0.0;
     for (int i = 0; i < m.num_nodes(); ++i) {
-        double ux = u[dof_index(i, 0)];
-        double uy = u[dof_index(i, 1)];
-        double uz = (g_dim == 3) ? u[dof_index(i, 2)] : 0.0;
+        double ux = u[m.dof_index(i, 0)];
+        double uy = u[m.dof_index(i, 1)];
+        double uz = (m.effective_dim() == 3) ? u[m.dof_index(i, 2)] : 0.0;
         double d = std::sqrt(ux * ux + uy * uy + uz * uz);
         if (d > max_disp) max_disp = d;
     }
@@ -862,8 +862,8 @@ inline void write_meta_json(
     std::ofstream f(filepath);
     f << std::fixed << std::setprecision(6);
     f << "{\n";
-    f << "  \"case\": \"" << case_name(g_case) << "\",\n";
-    f << "  \"dim\": " << g_dim << ",\n";
+    f << "  \"case\": \"custom\",\n";
+    f << "  \"dim\": " << m.effective_dim() << ",\n";
     f << "  \"num_nodes\": " << m.num_nodes() << ",\n";
     f << "  \"num_elements\": " << (m.num_quads() + m.num_tris() + m.num_hexes() + m.num_tets()) << ",\n";
     f << "  \"num_quads\": " << m.num_quads() << ",\n";
@@ -880,7 +880,7 @@ inline void write_meta_json(
     f << "    \"k\": " << m.mat.k << ",\n";
     f << "    \"cp\": " << m.mat.cp << "\n";
     f << "  },\n";
-    if (g_dim == 2) {
+    if (m.effective_dim() == 2) {
         f << "  \"plane\": \"" << (m.plane == PlaneType::STRESS ? "stress" : "strain") << "\",\n";
     }
     f << "  \"max_displacement\": " << max_disp << ",\n";
@@ -912,7 +912,7 @@ inline void write_mesh_json(
     f << std::fixed << std::setprecision(6);
     f << "{\n";
     f << "  \"num_nodes\": " << m.num_nodes() << ",\n";
-    f << "  \"dim\": " << g_dim << ",\n";
+    f << "  \"dim\": " << m.effective_dim() << ",\n";
     f << "  \"num_elements\": " << (m.num_quads() + m.num_quad8s() + m.num_tris() + m.num_hexes() + m.num_tets()) << ",\n";
     f << "  \"num_quads\": " << m.num_quads() << ",\n";
     f << "  \"num_quad8s\": " << m.num_quad8s() << ",\n";
