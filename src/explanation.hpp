@@ -1,6 +1,7 @@
 #pragma once
 #include "job.hpp"
 #include "verification.hpp"
+#include "acceptance.hpp"
 #include "registry.hpp"
 #include "json.hpp"
 #include "hash.hpp"
@@ -166,10 +167,13 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
         scope = "steady-state heat conduction: temperature field and heat flux for the supplied thermal boundary conditions";
     }
     intent.set("question", json::Value::string(
-        "What is the " + scope + " of model '" + j.name + "'? No acceptance criteria were supplied, so this run is descriptive."));
+        "What is the " + scope + " of model '" + j.name + "'? " +
+        (j.has_acceptance
+             ? "Evaluate the result against the supplied acceptance criteria."
+             : "No acceptance criteria were supplied, so this run is descriptive.")));
     intent.set("analysis", json::Value::string(j.analysis));
     intent.set("model", json::Value::string(j.mesh_path.string()));
-    intent.set("descriptive", json::Value::boolean(true));
+    intent.set("descriptive", json::Value::boolean(!j.has_acceptance));
     intent.set("scope", json::Value::string(scope));
     ex.set("intent", std::move(intent));
 
@@ -347,14 +351,7 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
     ex.set("prohibited_conclusions", std::move(prohibited));
 
     // Acceptance
-    json::Value acc = json::Value::object();
-    acc.set("status", json::Value::string("descriptive"));
-    acc.set("criteria_supplied", json::Value::boolean(false));
-    acc.set("message", json::Value::string(
-        "No acceptance criteria were supplied. This analysis is descriptive and does not establish adequacy, "
-        "fitness for service, certification or compliance with any limit. Acceptance criteria and the check "
-        "command are planned P1 capabilities."));
-    ex.set("acceptance", std::move(acc));
+    ex.set("acceptance", acceptance::evaluate(j, results, bundle.verdict));
 
     // Caveats
     json::Value cav = json::Value::array();

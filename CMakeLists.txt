@@ -58,11 +58,10 @@ if(CRUCIBLE_ENABLE_EIGEN)
 endif()
 
 set(FEA_HEADERS
-  src/adaptivity.hpp
+  src/acceptance.hpp
   src/buckling.hpp
   src/cli_run.hpp
   src/contact.hpp
-  src/convergence.hpp
   src/dynamics.hpp
   src/elements.hpp
   src/elements_3d.hpp
@@ -71,7 +70,6 @@ set(FEA_HEADERS
   src/fea_types.hpp
   src/gmsh_io.hpp
   src/hash.hpp
-  src/interface_3d.hpp
   src/job.hpp
   src/json.hpp
   src/loads_3d.hpp
@@ -93,6 +91,7 @@ set(FEA_HEADERS
   src/thermal_3d.hpp
   src/verification.hpp
   src/vtk_export.hpp
+  src/vv.hpp
 )
 
 add_library(crucible_fea STATIC src/crucible_fea.cpp ${FEA_HEADERS})
@@ -156,8 +155,7 @@ install(TARGETS crucible_fea EXPORT crucible-fea-targets
 if(CRUCIBLE_BUILD_CLI)
   install(TARGETS crucible RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
-install(DIRECTORY src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crucible
-  FILES_MATCHING PATTERN "*.hpp")
+install(FILES ${FEA_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crucible)
 install(EXPORT crucible-fea-targets
   FILE crucible-fea-targets.cmake
   NAMESPACE crucible-fea::

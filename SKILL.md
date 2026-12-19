@@ -48,6 +48,14 @@ writes a result clearly labelled failed, produces no plots and must never be
 reported as a verified answer. Tightening verification thresholds is allowed;
 loosening solver-owned thresholds is rejected.
 
+Optional job `acceptance_criteria` (source plus limits on result metrics) are
+evaluated into `result.acceptance` with outcome `pass`, `fail` or `unknown`
+and margins. `crucible check <run_dir>` prints the deterministic acceptance
+outcome (exit 0 for pass, 1 for fail or unknown). Without criteria the outcome
+is `unknown` and descriptive. `crucible vv` lists validated scope packs and
+benchmarks; `crucible vv --run` runs built-in V&V benchmarks. Each run writes
+`vv_manifest.json` with pack scope, check statuses and artifact hashes.
+
 ## Boundary conditions
 
 Selectors use physical group names listed by `inspect`, explicit `nodes`, or

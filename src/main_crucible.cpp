@@ -336,6 +336,7 @@ struct ParsedFlags {
     bool pretty = false;
     bool summary = false;
     bool all = false;
+    bool run_vv = false;
     std::string section;
     std::string positional;
 };
@@ -357,6 +358,8 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
             pf.summary = true;
         } else if (arg == "--all") {
             pf.all = true;
+        } else if (arg == "--run") {
+            pf.run_vv = true;
         } else if (arg == "--section") {
             pf.section = need_value(arg);
         } else if (arg == "--overwrite") {
@@ -439,11 +442,10 @@ int dispatch(int argc, char* argv[]) {
         return 0;
     }
     if (cmd == "bench") return run_bench(argc, argv);
-    if (cmd == "check" || cmd == "status") {
+    if (cmd == "status" || cmd == "convergence") {
         job::fail(4, "not_supported", cmd,
-                  "command '" + cmd + "' is planned P1 and is not available yet",
-                  "P0 provides capabilities, inspect, validate, plan, run, result, report, batch and mcp; "
-                  "see capabilities.analyses for planned features");
+                  "command '" + cmd + "' is planned and not available yet",
+                  "use capabilities or vv for available checks; convergence study with GCI remains planned");
     }
 
     ParsedFlags pf = parse_cli_flags(argc, argv, 2);
@@ -484,10 +486,18 @@ int dispatch(int argc, char* argv[]) {
             job::fail(2, "usage_error", "run", "result requires a run directory or result.json path");
         return cli::result_command(pf.positional, pf.summary, pf.pretty);
     }
+    if (cmd == "check") {
+        if (pf.positional.empty())
+            job::fail(2, "usage_error", "run", "check requires a run directory or result.json path");
+        return cli::check_command(pf.positional, pf.pretty);
+    }
     if (cmd == "report") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "run", "report requires a run directory path");
         return cli::report_command(pf.positional, pf.pretty);
+    }
+    if (cmd == "vv") {
+        return cli::vv_command(pf.run_vv, pf.pretty);
     }
     if (cmd == "mcp") {
         return mcp::serve_stdio();

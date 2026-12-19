@@ -1,0 +1,330 @@
+#pragma once
+#include "registry.hpp"
+#include "verification.hpp"
+#include "fea.hpp"
+#include "dynamics.hpp"
+#include "thermal.hpp"
+#include "mesh.hpp"
+#include "hash.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+// ==========================================================================
+// V&V PACKS AND BENCHMARK LIBRARY -- validated scope and code verification
+// ==========================================================================
+
+namespace vv {
+
+inline const std::vector<std::string>& static_benchmark_ids() {
+    static const std::vector<std::string> v = {"static_q4_patch_constant_strain"};
+    return v;
+}
+inline const std::vector<std::string>& modal_benchmark_ids() {
+    static const std::vector<std::string> v = {"modal_q4_slender_cantilever"};
+    return v;
+}
+inline const std::vector<std::string>& thermal_benchmark_ids() {
+    static const std::vector<std::string> v = {"thermal_q4_linear_gradient"};
+    return v;
+}
+
+inline json::Value string_array_json(const std::vector<std::string>& v) {
+    json::Value a = json::Value::array();
+    for (const auto& s : v) a.push(json::Value::string(s));
+    return a;
+}
+
+inline json::Value pack_scope(const std::string& pack) {
+    json::Value s = json::Value::object();
+    if (pack == "vv-static-v1") {
+        s.set("analysis", json::Value::string("static"));
+        s.set("elements", string_array_json({"Q4", "Q8", "T3", "T4", "H8", "T10", "bar"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force", "pressure", "traction"}));
+        s.set("checks", string_array_json(registry::static_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("solver_paths", string_array_json({"cholesky", "eigen", "cg:jacobi", "cg:ssor", "cg:ic0", "cg:block"}));
+        s.set("limits", string_array_json({
+            "linear elastic isotropic small deformation",
+            "SI units only",
+            "no mesh convergence unless a separate convergence study is run",
+            "no nonlinear, contact, transient or thermal stress effects"}));
+        return s;
+    }
+    if (pack == "vv-modal-v2") {
+        s.set("analysis", json::Value::string("modal"));
+        s.set("elements", string_array_json({"Q4", "T4", "T10"}));
+        s.set("boundary_conditions", string_array_json({"constraint"}));
+        s.set("checks", string_array_json(registry::modal_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("solver_paths", string_array_json({"eigen_subspace_or_cg_fallback"}));
+        s.set("limits", string_array_json({
+            "linear elastic undamped free vibration",
+            "consistent mass matrix",
+            "no pre-stress, damping or forced response",
+            "SI units only"}));
+        return s;
+    }
+    if (pack == "vv-thermal-v1") {
+        s.set("analysis", json::Value::string("thermal"));
+        s.set("elements", string_array_json({"Q4 (2D)", "T10 (3D)"}));
+        s.set("boundary_conditions", string_array_json({"temperature", "heat_flux", "surface_flux", "convection"}));
+        s.set("checks", string_array_json(registry::thermal_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("solver_paths", string_array_json({"cholesky", "eigen", "cg:jacobi", "cg:ssor"}));
+        s.set("limits", string_array_json({
+            "steady-state isotropic conduction",
+            "no transient, phase change or temperature-dependent conductivity",
+            "SI units only"}));
+        return s;
+    }
+    return json::Value::null();
+}
+
+inline json::Value packs_json() {
+    json::Value out = json::Value::object();
+    struct Pack { const char* id; const char* analysis; const std::vector<std::string>* ids; };
+    const Pack packs[] = {
+        {"vv-static-v1", "static", &static_benchmark_ids()},
+        {"vv-modal-v2", "modal", &modal_benchmark_ids()},
+        {"vv-thermal-v1", "thermal", &thermal_benchmark_ids()},
+    };
+    for (const auto& p : packs) {
+        json::Value o = json::Value::object();
+        o.set("analysis", json::Value::string(p.analysis));
+        o.set("scope", pack_scope(p.id));
+        o.set("benchmark_ids", string_array_json(*p.ids));
+        out.set(p.id, std::move(o));
+    }
+    return out;
+}
+
+inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pack) {
+    if (pack == "vv-static-v1") return static_benchmark_ids();
+    if (pack == "vv-modal-v2") return modal_benchmark_ids();
+    if (pack == "vv-thermal-v1") return thermal_benchmark_ids();
+    static const std::vector<std::string> empty;
+    return empty;
+}
+
+inline json::Value benchmarks_json() {
+    json::Value a = json::Value::array();
+    auto add = [&](const char* id, const char* analysis, const char* description,
+                   const char* reference, double tolerance) {
+        json::Value o = json::Value::object();
+        o.set("id", json::Value::string(id));
+        o.set("analysis", json::Value::string(analysis));
+        o.set("description", json::Value::string(description));
+        o.set("reference", json::Value::string(reference));
+        o.set("tolerance", json::Value::number(tolerance));
+        o.set("tolerance_definition", json::Value::string("relative or absolute as stated in reference"));
+        a.push(std::move(o));
+    };
+    add("static_q4_patch_constant_strain", "static",
+        "Q4 four-element patch under constant uniaxial strain recovers constant sigma_xx",
+        "sigma_xx = E * strain within 5 percent on every element", 0.05);
+    add("modal_q4_slender_cantilever", "modal",
+        "Slender cantilever Q4 first natural frequency agrees with Euler-Bernoulli beam theory",
+        "f1 within 10 percent of Euler-Bernoulli beta1L=1.87510407", 0.10);
+    add("thermal_q4_linear_gradient", "thermal",
+        "Q4 2D steady conduction recovers a linear temperature field between fixed temperatures",
+        "max absolute nodal temperature error <= 1e-4 K", 1e-4);
+    return a;
+}
+
+inline json::Value case_result(const char* id, const char* analysis, bool passed,
+                               const char* metric, double measured, double reference,
+                               double tolerance, const char* tolerance_kind) {
+    json::Value o = json::Value::object();
+    o.set("id", json::Value::string(id));
+    o.set("analysis", json::Value::string(analysis));
+    o.set("passed", json::Value::boolean(passed));
+    o.set("metric", json::Value::string(metric));
+    o.set("measured", json::Value::number(measured));
+    o.set("reference", json::Value::number(reference));
+    o.set("tolerance", json::Value::number(tolerance));
+    o.set("tolerance_kind", json::Value::string(tolerance_kind));
+    return o;
+}
+
+inline json::Value run_static_q4_patch() {
+    set_dimension(2);
+    Mesh m;
+    m.mat = Material::steel();
+    m.plane = PlaneType::STRESS;
+    m.dim = 2;
+    m.nodes = {
+        {0.0, 0.0}, {0.5, 0.0}, {1.0, 0.0},
+        {0.0, 0.5}, {0.5, 0.5}, {1.0, 0.5},
+        {0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}
+    };
+    m.quad_elements = {{0, 1, 4, 3}, {1, 2, 5, 4}, {3, 4, 7, 6}, {4, 5, 8, 7}};
+    m.dirichlet = {{0, 0, 0.0}, {0, 1, 0.0}, {3, 0, 0.0}, {3, 1, 0.0}, {6, 0, 0.0}, {6, 1, 0.0}};
+    const double strain = 0.001;
+    m.dirichlet.push_back({2, 0, strain});
+    m.dirichlet.push_back({5, 0, strain});
+    m.dirichlet.push_back({8, 0, strain});
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.integration = IntegrationType::FULL;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    auto res = fea::solve(m, cfg);
+    const double expected = m.mat.E * strain;
+    double max_rel = 0.0;
+    for (const auto& s : res.stresses) {
+        max_rel = std::max(max_rel, std::abs(s.sigma_xx - expected) / std::abs(expected));
+    }
+    return case_result("static_q4_patch_constant_strain", "static", max_rel <= 0.05,
+                       "max_relative_sigma_xx_error", max_rel, 0.0, 0.05, "relative_to_E_times_strain");
+}
+
+inline json::Value run_thermal_q4_linear_gradient() {
+    set_dimension(2);
+    auto m = mesh::generate_structured_quad(1.0, 0.5, 8, 2);
+    Material mat = Material::steel();
+    mat.k = 45.0;
+    const double T_hot = 373.15, T_cold = 293.15;
+    std::vector<thermal::ThermalDirichletBC> d;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-10) d.push_back({i, T_hot});
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-10) d.push_back({i, T_cold});
+    }
+    auto r = thermal::solve_thermal(m.nodes, m.quad_elements, mat, mat.t, d, {}, {}, {},
+                                     false, 1e-10, 100000, LinearSolverType::CHOLESKY_DENSE);
+    double max_err = 0.0;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        double exact = T_hot + (T_cold - T_hot) * m.nodes[i].x;
+        max_err = std::max(max_err, std::abs(r.temperature[i] - exact));
+    }
+    return case_result("thermal_q4_linear_gradient", "thermal", max_err <= 1e-4,
+                       "max_abs_temperature_error_K", max_err, 0.0, 1e-4, "absolute_K");
+}
+
+inline json::Value run_modal_q4_slender_cantilever() {
+    set_dimension(2);
+    const double L = 1.0, H = 0.05, t = 0.01;
+    auto m = mesh::generate_structured_quad(L, H, 20, 2);
+    m.mat = Material::steel();
+    m.mat.t = t;
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-10) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    auto K = fea::assemble(m, IntegrationType::SRI).to_csr();
+    dynamics::ModalResult md;
+    {
+        std::ostringstream sink;
+        std::streambuf* old = std::cout.rdbuf(sink.rdbuf());
+        try {
+            md = dynamics::modal_analysis(m, K, 4, 80, 1e-8);
+        } catch (...) {
+            std::cout.rdbuf(old);
+            throw;
+        }
+        std::cout.rdbuf(old);
+    }
+    double I = t * H * H * H / 12.0;
+    double A = t * H;
+    const double pi = std::acos(-1.0);
+    const double beta1L = 1.87510407;
+    const double f1_exact = (beta1L * beta1L / (2.0 * pi * L * L)) *
+                            std::sqrt(m.mat.E * I / (m.mat.rho * A));
+    double rel_err = 0.0;
+    if (!md.frequencies_hz.empty() && f1_exact > 0.0) {
+        rel_err = std::abs(md.frequencies_hz[0] - f1_exact) / f1_exact;
+    } else {
+        rel_err = 1.0;
+    }
+    return case_result("modal_q4_slender_cantilever", "modal", rel_err <= 0.10 &&
+                       !md.frequencies_hz.empty() && md.max_eigen_residual < 1e-3,
+                       "relative_first_frequency_error", rel_err, 0.0, 0.10,
+                       "relative_to_Euler_Bernoulli");
+}
+
+inline json::Value run_benchmark(const std::string& id) {
+    if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
+    if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
+    if (id == "thermal_q4_linear_gradient") return run_thermal_q4_linear_gradient();
+    json::Value o = json::Value::object();
+    o.set("id", json::Value::string(id));
+    o.set("passed", json::Value::boolean(false));
+    o.set("error", json::Value::string("unknown benchmark id"));
+    return o;
+}
+
+inline json::Value run_all_benchmarks() {
+    json::Value cases = json::Value::array();
+    int passed = 0, failed = 0;
+    for (const char* id : {"static_q4_patch_constant_strain",
+                           "modal_q4_slender_cantilever",
+                           "thermal_q4_linear_gradient"}) {
+        json::Value c = run_benchmark(id);
+        if (c.contains("passed") && c.at("passed").is_bool() && c.at("passed").as_bool()) ++passed;
+        else ++failed;
+        cases.push(std::move(c));
+    }
+    json::Value out = json::Value::object();
+    out.set("status", json::Value::string(failed == 0 ? "ok" : "error"));
+    out.set("total", json::Value::number(passed + failed));
+    out.set("passed", json::Value::number(passed));
+    out.set("failed", json::Value::number(failed));
+    out.set("cases", std::move(cases));
+    return out;
+}
+
+inline json::Value manifest_json(const verify::Bundle& bundle, const std::string& fields_hash) {
+    json::Value m = json::Value::object();
+    m.set("schema_version", json::Value::number(registry::SCHEMA_VERSION));
+    m.set("pack", json::Value::string(bundle.vv_pack));
+    m.set("analysis", json::Value::string(bundle.analysis));
+    m.set("maturity", json::Value::string(bundle.maturity));
+    m.set("verdict", json::Value::string(bundle.verdict));
+    m.set("pack_scope", pack_scope(bundle.vv_pack));
+    json::Value checks = json::Value::array();
+    for (const auto& c : bundle.checks) {
+        json::Value x = json::Value::object();
+        x.set("id", json::Value::string(c.id));
+        x.set("status", json::Value::string(c.status));
+        x.set("value", c.value_valid ? json::Value::number(c.value) : json::Value::null());
+        x.set("threshold", json::Value::number(c.threshold));
+        checks.push(std::move(x));
+    }
+    m.set("checks", std::move(checks));
+    m.set("benchmark_ids", string_array_json(benchmarks_for_pack(bundle.vv_pack)));
+    m.set("fields_hash", json::Value::string(fields_hash));
+    m.set("artifacts", json::Value::array());
+    return m;
+}
+
+inline void write_manifest(const std::filesystem::path& dir, const verify::Bundle& bundle,
+                           const std::string& fields_hash) {
+    json::Value m = manifest_json(bundle, fields_hash);
+    json::Value arts = json::Value::array();
+    for (const char* rel : {"result.json", "verification.json", "report.md", "report.html",
+                            "logs/solver.log"}) {
+        const std::filesystem::path p = dir / rel;
+        if (!std::filesystem::exists(p)) continue;
+        std::string h;
+        if (!hashutil::sha256_file(p.string(), h)) continue;
+        json::Value a = json::Value::object();
+        a.set("file", json::Value::string(rel));
+        a.set("sha256", json::Value::string("sha256:" + h));
+        a.set("bytes", json::Value::number(static_cast<double>(std::filesystem::file_size(p))));
+        arts.push(std::move(a));
+    }
+    m.set("artifacts", std::move(arts));
+    std::ofstream f(dir / "vv_manifest.json");
+    if (f) f << m.dump(true) << "\n";
+}
+
+}  // namespace vv

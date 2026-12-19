@@ -191,6 +191,14 @@ inline std::vector<int> int_array(const json::Value& v, const std::string& field
     return out;
 }
 
+struct AcceptanceLimit {
+    std::string id;
+    std::string metric;
+    std::string op;
+    double value = 0.0;
+    std::string field;
+};
+
 struct BCSpec {
     std::string type;
     std::string set_name;
@@ -247,6 +255,10 @@ struct Job {
 
     std::vector<BCSpec> bcs;
     std::vector<std::string> warnings;
+
+    bool has_acceptance = false;
+    std::string acceptance_source;
+    std::vector<AcceptanceLimit> acceptance_limits;
 };
 
 inline Material parse_material(const json::Value& obj, const std::string& field,
@@ -304,7 +316,7 @@ inline Job load_job(const std::string& job_path) {
                    "material", "volume_materials", "plane", "integration", "bc", "solver",
                    "preconditioner", "cg_max_iter", "cg_tol", "modal_modes", "heat_source",
                    "boundary_conditions", "resources", "output_dir", "overwrite", "vtk",
-                   "experimental", "verification"});
+                   "experimental", "verification", "acceptance_criteria"});
 
     const long long sv = opt_int(root, "schema_version", "job", 0, true);
     if (sv != SCHEMA_VERSION) {
@@ -481,6 +493,39 @@ inline Job load_job(const std::string& job_path) {
     if (out_arg.empty()) out_arg = "runs/" + j.name;
     fs::path out_raw(out_arg);
     j.output_dir = (out_raw.is_absolute() ? out_raw : (j.dir / out_raw)).lexically_normal();
+
+    if (const json::Value* ac = root.find("acceptance_criteria")) {
+        check_object(*ac, "job.acceptance_criteria");
+        check_allowed(*ac, "job.acceptance_criteria", {"source", "limits"});
+        j.has_acceptance = true;
+        j.acceptance_source = opt_string(*ac, "source", "job.acceptance_criteria",
+                                         "job acceptance_criteria");
+        const json::Value* limits = ac->find("limits");
+        if (!limits || !limits->is_array() || limits->arr_val.empty()) {
+            fail(3, "schema_error", "job.acceptance_criteria.limits",
+                 "acceptance_criteria.limits must be a non-empty array");
+        }
+        for (size_t i = 0; i < limits->arr_val.size(); ++i) {
+            const std::string f = "job.acceptance_criteria.limits[" + std::to_string(i) + "]";
+            const json::Value& lim = limits->arr_val[i];
+            check_object(lim, f);
+            check_allowed(lim, f, {"id", "metric", "op", "value"});
+            AcceptanceLimit al;
+            al.field = f;
+            al.metric = req_string(lim, "metric", f);
+            al.op = req_string(lim, "op", f);
+            if (al.op != "<=" && al.op != ">=" && al.op != "<" && al.op != ">") {
+                fail(3, "schema_error", f + ".op", "unknown acceptance operator '" + al.op + "'",
+                     allowed_hint({"<=", ">=", "<", ">"}));
+            }
+            al.value = opt_number(lim, "value", f, 0.0, true);
+            al.id = opt_string(lim, "id", f, al.metric + "_" + std::to_string(i));
+            if (!std::isfinite(al.value)) {
+                fail(3, "schema_error", f + ".value", "acceptance limit must be finite");
+            }
+            j.acceptance_limits.push_back(std::move(al));
+        }
+    }
 
     const json::Value* res = root.find("resources");
     if (res) {
@@ -1002,6 +1047,26 @@ inline void validate_job(const Job& j, const Mesh& m) {
             if (bc.h <= 0.0) {
                 fail(3, "schema_error", bc.field + ".h",
                      "convection requires 'h' > 0 (W/m2K)");
+            }
+        }
+    }
+
+    if (j.has_acceptance) {
+        std::vector<std::string> allowed_metrics;
+        if (j.analysis == "static") {
+            allowed_metrics = {"max_displacement_m", "max_von_mises_pa"};
+        } else if (j.analysis == "modal") {
+            allowed_metrics = {"min_frequency_hz", "max_frequency_hz"};
+        } else {
+            allowed_metrics = {"min_temperature_k", "max_temperature_k"};
+        }
+        for (const auto& lim : j.acceptance_limits) {
+            bool ok = false;
+            for (const auto& m : allowed_metrics) if (lim.metric == m) ok = true;
+            if (!ok) {
+                fail(4, "validation_error", lim.field + ".metric",
+                     "metric '" + lim.metric + "' is not available for " + j.analysis + " analysis",
+                     "allowed metrics: " + list_keys(allowed_metrics));
             }
         }
     }

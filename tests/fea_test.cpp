@@ -4249,7 +4249,7 @@ TEST(CliContractTest, CapabilitiesIsCompactByDefaultWithSections) {
     EXPECT_TRUE(compact.contains("planned_analysis_ids"));
     EXPECT_FALSE(compact.at("planned_analysis_ids").items().empty());
     EXPECT_EQ(compact.at("analyses").items().size(), 3u);
-    EXPECT_EQ(full.at("analyses").items().size(), 18u);
+    EXPECT_EQ(full.at("analyses").items().size(), registry::analyses().size());
     for (const auto& a : compact.at("analyses").items()) {
         EXPECT_TRUE(a.at("callable").as_bool());
     }
@@ -4349,6 +4349,136 @@ TEST(CliContractTest, RunSummaryAndResultSummaryCarryEvidence) {
     EXPECT_TRUE(fc.contains("remedy"));
     EXPECT_TRUE(fc.contains("threshold"));
     fs::remove_all(dir);
+}
+
+static std::pair<int, std::string> run_cli_check_capture(const std::string& path) {
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int rc = 0;
+    try {
+        rc = cli::check_command(path, false);
+    } catch (...) {
+        std::cout.rdbuf(old);
+        throw;
+    }
+    std::cout.rdbuf(old);
+    return {rc, ss.str()};
+}
+
+static void write_acceptance_job(const std::string& path, const std::vector<int>& fixed,
+                                 int load_node, const std::string& acceptance) {
+    std::ofstream f(path);
+    f << "{\"schema_version\":1,\"name\":\"acc_job\",\"mesh\":\"mesh.json\","
+         "\"units\":\"SI\",\"analysis\":\"static\","
+         "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+         "\"solver\":\"cholesky\",\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+      << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":["
+      << load_node << "],\"components\":[0,-100]}]"
+      << acceptance
+      << ",\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+}
+
+TEST(AcceptanceTest, PassFailUnknownAndCheckCommand) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("acceptance");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    int load_node = -1;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 && std::abs(m.nodes[i].y - 0.25) < 1e-12) load_node = i;
+    }
+    ASSERT_GE(load_node, 0);
+
+    // Pass criteria
+    write_acceptance_job((fs::path(dir) / "pass.json").string(), fixed, load_node,
+                         ",\"acceptance_criteria\":{\"source\":\"test spec\",\"limits\":["
+                         "{\"id\":\"disp\",\"metric\":\"max_displacement_m\",\"op\":\"<=\",\"value\":1.0},"
+                         "{\"id\":\"stress\",\"metric\":\"max_von_mises_pa\",\"op\":\"<=\",\"value\":1e15}]}");
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run_pass";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "pass.json").string(), ov);
+    EXPECT_EQ(rc, 0) << out;
+    json::Value rout = json::Value::parse(out);
+    EXPECT_EQ(rout.at("acceptance").at("outcome").as_string(), "pass");
+    EXPECT_EQ(rout.at("explanation").at("acceptance").at("outcome").as_string(), "pass");
+    EXPECT_TRUE(fs::exists(fs::path(dir) / "run_pass" / "vv_manifest.json"));
+    bool listed = false;
+    for (const auto& o : rout.at("outputs").items()) if (o.as_string() == "vv_manifest.json") listed = true;
+    EXPECT_TRUE(listed);
+    json::Value manifest = json::Value::parse_file((fs::path(dir) / "run_pass" / "vv_manifest.json").string());
+    EXPECT_EQ(manifest.at("pack").as_string(), "vv-static-v1");
+    EXPECT_FALSE(manifest.at("artifacts").items().empty());
+    auto [crc, cout] = run_cli_check_capture((fs::path(dir) / "run_pass").string());
+    EXPECT_EQ(crc, 0) << cout;
+    json::Value cj = json::Value::parse(cout);
+    EXPECT_EQ(cj.at("outcome").as_string(), "pass");
+    ASSERT_FALSE(cj.at("acceptance").at("criteria").items().empty());
+    EXPECT_TRUE(cj.at("acceptance").at("criteria").items()[0].contains("margin"));
+
+    // Fail criterion
+    write_acceptance_job((fs::path(dir) / "fail.json").string(), fixed, load_node,
+                         ",\"acceptance_criteria\":{\"source\":\"test spec\",\"limits\":["
+                         "{\"id\":\"disp\",\"metric\":\"max_displacement_m\",\"op\":\"<=\",\"value\":1e-12}]}");
+    cli::CliOverrides fov;
+    fov.has_out = true;
+    fov.out_dir = fs::path(dir) / "run_fail";
+    fov.overwrite = true;
+    auto [frc, fout] = run_cli_job_capture((fs::path(dir) / "fail.json").string(), fov);
+    EXPECT_EQ(frc, 0) << fout;
+    json::Value foutj = json::Value::parse(fout);
+    EXPECT_EQ(foutj.at("acceptance").at("outcome").as_string(), "fail");
+    auto [fcrc, fcout] = run_cli_check_capture((fs::path(dir) / "run_fail").string());
+    EXPECT_EQ(fcrc, 1) << fcout;
+    json::Value fcj = json::Value::parse(fcout);
+    EXPECT_EQ(fcj.at("outcome").as_string(), "fail");
+    EXPECT_FALSE(fcj.at("acceptance").at("criteria").items()[0].at("satisfied").as_bool());
+
+    // No criteria -> unknown, and missing metric is a validation error
+    write_acceptance_job((fs::path(dir) / "none.json").string(), fixed, load_node, "");
+    cli::CliOverrides nov;
+    nov.has_out = true;
+    nov.out_dir = fs::path(dir) / "run_none";
+    nov.overwrite = true;
+    auto [nrc, nout] = run_cli_job_capture((fs::path(dir) / "none.json").string(), nov);
+    EXPECT_EQ(nrc, 0) << nout;
+    json::Value noutj = json::Value::parse(nout);
+    EXPECT_EQ(noutj.at("acceptance").at("status").as_string(), "descriptive");
+    EXPECT_EQ(noutj.at("acceptance").at("outcome").as_string(), "unknown");
+    auto [ncrc, ncout] = run_cli_check_capture((fs::path(dir) / "run_none").string());
+    EXPECT_EQ(ncrc, 1) << ncout;
+    EXPECT_EQ(json::Value::parse(ncout).at("outcome").as_string(), "unknown");
+
+    write_acceptance_job((fs::path(dir) / "badmetric.json").string(), fixed, load_node,
+                         ",\"acceptance_criteria\":{\"limits\":["
+                         "{\"metric\":\"min_temperature_k\",\"op\":\">=\",\"value\":0}]}");
+    auto bj = job::load_job((fs::path(dir) / "badmetric.json").string());
+    auto bm = job::load_mesh(bj);
+    try {
+        job::validate_job(bj, bm);
+        FAIL() << "unknown acceptance metric must be rejected";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 4);
+    }
+    fs::remove_all(dir);
+}
+
+TEST(VvTest, PacksAndBenchmarksPass) {
+    json::Value packs = vv::packs_json();
+    EXPECT_TRUE(packs.contains("vv-static-v1"));
+    EXPECT_TRUE(packs.contains("vv-modal-v2"));
+    EXPECT_TRUE(packs.contains("vv-thermal-v1"));
+    EXPECT_TRUE(packs.at("vv-static-v1").at("scope").contains("elements"));
+    EXPECT_EQ(vv::benchmarks_json().items().size(), 3u);
+    json::Value res = vv::run_all_benchmarks();
+    EXPECT_EQ(res.at("status").as_string(), "ok");
+    EXPECT_EQ(res.at("total").as_int(), 3);
+    EXPECT_EQ(res.at("passed").as_int(), 3);
+    EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
 // ==========================================================================

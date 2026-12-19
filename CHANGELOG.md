@@ -32,18 +32,33 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default
-  `capabilities` response is compact (about 1.6k tokens, no duplicated tool
-  schemas and only callable analyses plus planned analysis ids).
+  `capabilities` response is compact (about 2.1k tokens, no duplicated tool
+  schemas, only callable analyses plus planned analysis ids, and V&V pack
+  scope).
 - `run --summary` returns a compact evidence-carrying summary (about 600
   tokens) with verdict, results, mandatory check statuses, failed check
   remedies, caveats, solver, resources, field hash, output paths and drift.
   The full result manifest remains the default and is always written to
   `result.json`.
 - `result --summary` now includes compact verification checks and failed check
-  details, caveats, solver and resources (about 740 tokens) while keeping
-  full drift detail.
+  details, caveats, solver, resources and acceptance outcome (about 800
+  tokens) while keeping full drift detail.
+- Optional job `acceptance_criteria` with source and per-metric limits;
+  deterministic pass, fail or unknown evaluation stored in `result.acceptance`
+  and `result.explanation.acceptance` with value, limit, margin and unit.
+- `crucible check <run_dir>` evaluates acceptance from result alone and exits
+  0 for pass, 1 for fail or unknown.
+- Validated scope registry for `vv-static-v1`, `vv-modal-v2` and
+  `vv-thermal-v1` exposed as `capabilities.vv_packs`; per-run
+  `vv_manifest.json` with pack scope, check statuses, benchmark ids, field hash
+  and artifact hashes.
+- `crucible vv` lists packs and benchmarks; `crucible vv --run` runs built-in
+  patch, modal and thermal code-verification benchmarks.
+- `run --summary` and `result --summary` include compact acceptance outcome.
 
 ### Changed
+- Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
+  are no longer installed as public headers.
 - Deterministic `fields_hash` values change for 2D thermal because of the
   deterministic assembly and elimination fix, and for auto static jobs at or
   above 20k DOF because auto now selects validated CG with IC(0).

@@ -169,6 +169,10 @@
       "type": "object",
       "description": "Mandatory solver-owned check bundle: verdict, checks, caveats, boundary_evidence, threshold_overrides, policy."
     },
+    "acceptance": {
+      "type": "object",
+      "description": "Acceptance outcome: descriptive when no criteria supplied, otherwise outcome pass, fail or unknown with per-criterion value, limit, margin, source and message."
+    },
     "explanation": {
       "type": "object",
       "description": "Structured explanation sections: intent, inputs, units, assumptions, method, results, verification, not_checked, prohibited_conclusions, acceptance, caveats, sensitivity_untested, next_steps, plots, reproduction."

@@ -53,10 +53,11 @@ the run directory. `--pretty` is for humans and costs more tokens.
    build/crucible plan my_job.json
    build/crucible run my_job.json --summary
    build/crucible result runs/<name> --summary
+   build/crucible check runs/<name>
    build/crucible report runs/<name>
    ```
 
-   `capabilities` is compact by default and about 1.6k tokens; add
+   `capabilities` is compact by default and about 2.1k tokens; add
    `--all` for the full registry including tool schemas, or
    `--section <name>[,<name>]` for one or more top-level sections.
    `plan` returns estimated peak memory, recommended solver and
@@ -157,9 +158,10 @@ when no criteria are supplied); caveats; sensitivity untested; next steps
 (action, reason, executable command or request, expected outcome); plots; and
 reproduction.
 
-The explanation never implies adequacy. Acceptance criteria and `check` are
-planned P1 capabilities; until they ship the acceptance section is explicitly
-`descriptive`.
+The explanation never implies adequacy. Without acceptance criteria the
+acceptance section is explicitly `descriptive` and outcome `unknown`; with
+criteria it carries the deterministic pass, fail or unknown outcome and
+per-criterion margins.
 
 ## Plots and report
 
@@ -247,7 +249,8 @@ Exit code is 0 only when all jobs succeed.
 names, descriptions and input schemas are generated from the capability
 registry at runtime; nothing is hand-maintained. P0 tools: `version`,
 `capabilities`, `inspect`, `validate`, `plan`, `run`, `result`, `report`.
-`check` and `status` appear when their planned P1 commands ship.
+`status` appears when its planned P1 command ships; `check` and `vv` are
+currently CLI-first and not exposed through MCP.
 
 Each tool call returns the same compact JSON text in `content[].text` and, when
 parseable, the same object in `structuredContent`. Nonzero command exits set
@@ -263,7 +266,7 @@ atomic, so cancellation leaves no partially published output directory.
 | code | meaning |
 |---|---|
 | 0 | ok |
-| 1 | batch completed with failed jobs |
+| 1 | batch completed with failed jobs, or `check` outcome not pass (fail or unknown) |
 | 2 | CLI usage error |
 | 3 | schema or JSON syntax error, unsupported result schema |
 | 4 | validation error (unknown set, unsupported element, planned analysis, loosened threshold, bad job semantics) |
@@ -299,12 +302,44 @@ element id and model coordinates of each extreme value. Field files listed in
 `outputs` and plots in `plots.generated` are relative to the run directory.
 `logs/solver.log` holds solver console output.
 
+## Acceptance criteria and check
+
+A job may include optional `acceptance_criteria` with a `source` label and a
+non-empty `limits` array. Each limit has `metric`, `op` (`<=`, `>=`, `<`, `>`)
+and `value`, with an optional `id`. Supported metrics are analysis specific:
+`max_displacement_m` and `max_von_mises_pa` for static; `min_frequency_hz` and
+`max_frequency_hz` for modal; `min_temperature_k` and `max_temperature_k` for
+thermal.
+
+`run` evaluates criteria deterministically and stores the result in
+`result.json.acceptance` and `result.json.explanation.acceptance`. Outcome is
+`pass` only when verification is verified and every limit is satisfied,
+`fail` when verification is verified and a limit is not satisfied, and
+`unknown` when no criteria were supplied, verification failed, or a referenced
+metric is missing. Each criterion records its value, limit, margin, unit and
+satisfied flag.
+
+`crucible check <run_dir>` evaluates and prints the stored deterministic
+outcome from `result.json` alone: `status`, `outcome`, `acceptance`, verdict,
+`fields_hash` and `run_dir`. Exit code is 0 for `pass`, 1 for `fail` or
+`unknown`. Every run also writes `vv_manifest.json` with the pack id, pack
+scope, check statuses, benchmark ids, `fields_hash` and SHA-256 hashes of key
+artifacts.
+
+`crucible vv` lists validated scope packs and benchmark metadata;
+`crucible vv --run` runs the built-in code-verification benchmarks (patch
+test, linear thermal gradient, slender cantilever modal frequency) and returns
+0 only when all pass. `status` and `convergence` remain planned and return
+`not_supported` with a hint.
+
 ## Current limits
 
 - Units are assumed SI; declared non-SI units and conversion are planned P1.
 - 2D thermal is Q4 only; 3D thermal is T10 only; modal is Q4/T4/T10 only.
 - Unsupported Gmsh element types are reported and fail validation.
 - `pressure`/`traction` need triangular boundary faces from T4/T10 meshes.
-- Acceptance criteria, `check`, progress status, convergence study command,
-  artifact V&V pack files and declared units are planned P1.
+- Progress status, convergence study command with full GCI workflow, artifact
+  archive packaging and non-SI units are planned P1.
+- Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
+  remain internal source notes and are not installed as public headers.
 - No GPU compute, no WASM, no in-process concurrent solves.

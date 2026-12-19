@@ -5,6 +5,8 @@
 #include "verification.hpp"
 #include "plots.hpp"
 #include "explanation.hpp"
+#include "acceptance.hpp"
+#include "vv.hpp"
 #include "runtime.hpp"
 #include <chrono>
 #include <csignal>
@@ -160,12 +162,16 @@ inline json::Value make_object(std::initializer_list<std::pair<const char*, json
 // ------------------------------------------------------------------
 inline json::Value capabilities() {
     registry::validate_registry();
-    return registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), false);
+    json::Value caps = registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), false);
+    caps.set("vv_packs", vv::packs_json());
+    return caps;
 }
 
 inline json::Value capabilities_compact() {
     registry::validate_registry();
-    return registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), true);
+    json::Value caps = registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), true);
+    caps.set("vv_packs", vv::packs_json());
+    return caps;
 }
 
 inline std::string trim_copy(const std::string& s) {
@@ -240,6 +246,16 @@ inline json::Value build_summary_json(const json::Value& full, const json::Value
         if (rp->contains("fields_hash")) sm.set("fields_hash", rp->at("fields_hash"));
     }
     if (const json::Value* solver = full.find("solver")) sm.set("solver", *solver);
+    if (const json::Value* acc = full.find("acceptance")) {
+        if (acc->is_object()) {
+            json::Value sa = json::Value::object();
+            for (const char* k : {"status", "criteria_supplied", "source", "outcome", "message", "criteria"}) {
+                const json::Value* f = acc->find(k);
+                if (f) sa.set(k, *f);
+            }
+            sm.set("acceptance", std::move(sa));
+        }
+    }
     if (const json::Value* resources = full.find("resources")) sm.set("resources", *resources);
     if (const json::Value* od = full.find("output_dir")) sm.set("output_dir", *od);
     if (include_artifacts) {
@@ -466,6 +482,85 @@ inline void write_text_atomic(const fs::path& target, const std::string& content
     if (ec) {
         remove_all_quiet(tmp);
         job::fail(7, "io_error", "report", "cannot publish report file: " + target.string() + ": " + ec.message());
+    }
+}
+
+inline int check_command(const std::string& run_path_arg, bool pretty) {
+    try {
+        fs::path p = fs::absolute(run_path_arg).lexically_normal();
+        if (fs::is_directory(p)) p /= "result.json";
+        if (!fs::exists(p)) {
+            job::fail(7, "io_error", "run", "result file not found: " + p.string(),
+                      "pass a run directory or path to result.json");
+        }
+        json::Value v;
+        try {
+            v = json::Value::parse_file(p.string());
+        } catch (const json::ParseError& e) {
+            job::fail(3, "schema_error", "result", std::string("invalid result JSON: ") + e.what());
+        }
+        if (!v.is_object()) job::fail(3, "schema_error", "result", "result JSON must be an object");
+        const json::Value* sv = v.find("schema_version");
+        if (!sv || !sv->is_number() || sv->as_int() != registry::SCHEMA_VERSION) {
+            job::fail(3, "schema_error", "result",
+                      "unsupported result schema version; this reader supports v" +
+                          std::to_string(registry::SCHEMA_VERSION));
+        }
+        json::Value acc = json::Value::object();
+        const json::Value* top = v.find("acceptance");
+        const json::Value* exp = v.find("explanation");
+        const json::Value* ex_acc = (exp && exp->is_object()) ? exp->find("acceptance") : nullptr;
+        if (top && top->is_object()) acc = *top;
+        else if (ex_acc && ex_acc->is_object()) acc = *ex_acc;
+        else {
+            acc.set("status", json::Value::string("descriptive"));
+            acc.set("criteria_supplied", json::Value::boolean(false));
+            acc.set("outcome", json::Value::string("unknown"));
+            acc.set("message", json::Value::string("No acceptance criteria were supplied in the run result."));
+        }
+        std::string outcome = "unknown";
+        if (const json::Value* ov = acc.find("outcome")) {
+            if (ov->is_string()) outcome = ov->as_string();
+        }
+        json::Value out = json::Value::object();
+        out.set("status", json::Value::string("ok"));
+        out.set("schema_version", json::Value::number(registry::SCHEMA_VERSION));
+        if (const json::Value* n = v.find("name")) out.set("name", *n);
+        if (const json::Value* a = v.find("analysis")) out.set("analysis", *a);
+        if (const json::Value* vd = v.find("verdict")) out.set("verdict", *vd);
+        out.set("outcome", json::Value::string(outcome));
+        out.set("acceptance", acc);
+        if (const json::Value* fh = v.find("fields_hash")) out.set("fields_hash", *fh);
+        out.set("run_dir", json::Value::string(p.parent_path().string()));
+        print_json(out, pretty);
+        return outcome == "pass" ? 0 : 1;
+    } catch (const job::JobException& e) {
+        print_json(job::error_json(e.failure), pretty);
+        return e.failure.exit_code;
+    } catch (const std::exception& e) {
+        job::JobFailure f{"io_error", e.what(), "result", "", 7};
+        print_json(job::error_json(f), pretty);
+        return 7;
+    }
+}
+
+inline int vv_command(bool run_cases, bool pretty) {
+    try {
+        if (!run_cases) {
+            json::Value out = json::Value::object();
+            out.set("status", json::Value::string("ok"));
+            out.set("packs", vv::packs_json());
+            out.set("benchmarks", vv::benchmarks_json());
+            print_json(out, pretty);
+            return 0;
+        }
+        json::Value res = vv::run_all_benchmarks();
+        print_json(res, pretty);
+        return res.at("failed").as_double() == 0 ? 0 : 1;
+    } catch (const std::exception& e) {
+        job::JobFailure f{"solver_error", e.what(), "vv", "", 6};
+        print_json(job::error_json(f), pretty);
+        return 6;
     }
 }
 
@@ -1181,6 +1276,7 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     final_result.set("mesh", job::mesh_info_json(m, &j));
                     final_result.set("solver", solver_obj);
                     final_result.set("results", results);
+                    final_result.set("acceptance", acceptance::evaluate(j, results, bundle.verdict));
                     final_result.set("resources", resources);
                     final_result.set("warnings", json::Value::array());
                     final_result.set("output_dir", json::Value::string(j.output_dir.string()));
@@ -1236,8 +1332,10 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     std::ofstream rf(temp_dir / "result.json");
                     rf << final_result.dump(true) << "\n";
                 }
+                if (ver_failed) vv::write_manifest(temp_dir, bundle, fields_hash);
             } else {
                 // Success path: verification passed and plots/fields are in temp.
+                add_output("vv_manifest.json");
                 json::Value out = json::Value::object();
                 out.set("schema_version", json::Value::number(registry::SCHEMA_VERSION));
                 out.set("status", json::Value::string("ok"));
@@ -1253,6 +1351,7 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 out.set("mesh", job::mesh_info_json(m, &j));
                 out.set("solver", solver_obj);
                 out.set("results", results);
+                out.set("acceptance", acceptance::evaluate(j, results, bundle.verdict));
                 out.set("resources", resources);
                 json::Value warnings = json::Value::array();
                 for (const auto& w : j.warnings) warnings.push(json::Value::string(w));
@@ -1285,6 +1384,7 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     std::ofstream rf(temp_dir / "result.json");
                     rf << out.dump(true) << "\n";
                 }
+                vv::write_manifest(temp_dir, bundle, fields_hash);
                 final_result = out;
             }
         }
