@@ -83,9 +83,11 @@ build/crucible mcp
 plus a final summary. A failing job does not stop the rest.
 
 `crucible mcp` serves JSON-RPC over stdio; tools and schemas come from the
-capability registry. Calls return the same JSON in `content[].text` and
-`structuredContent`; `run` blocks and is cancelled by closing stdin or killing
-the server (no orphan child, no partial published output).
+capability registry. Calls return one compact JSON payload in
+`content[].text`; `structuredContent` is omitted to avoid duplicate tokens.
+`run` blocks and accepts summary=true for the concise evidence summary;
+cancellation is by closing stdin or killing the server (no orphan child, no
+partial published output).
 
 ## Errors
 

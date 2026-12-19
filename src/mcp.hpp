@@ -175,11 +175,8 @@ inline json::Value tool_call_response(const json::Value& id, const std::string& 
     json::Value result = json::Value::object();
     result.set("content", std::move(content));
     result.set("isError", json::Value::boolean(rc != 0));
-    try {
-        json::Value parsed = json::Value::parse(trimmed);
-        result.set("structuredContent", std::move(parsed));
-    } catch (...) {
-    }
+    // Single-copy payload: the JSON text is already in content[0].text.
+    // structuredContent is intentionally omitted to avoid doubling token cost.
     return rpc_result(id, result);
 }
 
@@ -229,8 +226,9 @@ inline int serve_stdio() {
                 result.set("serverInfo", std::move(si));
                 result.set("instructions", json::Value::string(
                     "CrucibleFEA contract tools generated from the capability registry. "
-                    "All tools return compact JSON text and structuredContent matching the CLI contract. "
-                    "Run blocks until completion; cancellation is supported by killing or restarting the MCP server, "
+                    "Every tool returns one compact JSON payload in content[0].text; structuredContent is intentionally omitted to avoid duplicate tokens. "
+                    "Run blocks until completion; pass summary=true for the compact evidence summary. "
+                    "Cancellation is supported by killing or restarting the MCP server, "
                     "which leaves no child process and no partially published output directory."));
                 std::cout << rpc_result(id, result).dump(false) << "\n" << std::flush;
             } else if (method == "ping") {
@@ -279,7 +277,6 @@ inline int serve_stdio() {
             json::Value result = json::Value::object();
             result.set("content", std::move(content));
             result.set("isError", json::Value::boolean(true));
-            result.set("structuredContent", err_json);
             std::cout << rpc_result(id, result).dump(false) << "\n" << std::flush;
         } catch (const std::exception& e) {
             if (has_id)

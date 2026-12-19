@@ -58,7 +58,7 @@ the companion `FEA-studies` repository and consume a tagged product release.
   a public dependency in the package config.
 
 ## Tests and verification checklist
-- 126 Google Tests in `tests/fea_test.cpp` cover kernel elements, solvers,
+- 127 Google Tests in `tests/fea_test.cpp` cover kernel elements, solvers,
   preconditioners, thermal, modal, verification and fail-closed negative cases,
   registry completeness, loader honesty, explanation coverage, report rendering
   from result alone, drift, deterministic CLI rerun, plots and MCP.

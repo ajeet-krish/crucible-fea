@@ -155,11 +155,11 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               126 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               127 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference
-scripts/             resource measurement and baseline
+scripts/             resource measurement, baseline and agent token budget probe
 cmake/               package configuration template
 ```
 

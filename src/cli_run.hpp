@@ -380,7 +380,19 @@ inline json::Value build_summary_json(const json::Value& full, const json::Value
             sm.set("verification", std::move(cv));
         }
     }
-    sm.set("drift", drift);
+    if (drift.is_object()) {
+        const json::Value* dd = drift.find("drift_detected");
+        if (dd && dd->is_bool() && !dd->as_bool()) {
+            json::Value cd = json::Value::object();
+            cd.set("drift_detected", json::Value::boolean(false));
+            cd.set("message", json::Value::string("job and mesh match provenance manifest"));
+            sm.set("drift", std::move(cd));
+        } else {
+            sm.set("drift", drift);
+        }
+    } else {
+        sm.set("drift", drift);
+    }
     return sm;
 }
 

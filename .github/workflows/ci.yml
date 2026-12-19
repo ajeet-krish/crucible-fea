@@ -33,6 +33,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Agent token budget probe
+        run: |
+          python3 -m pip install --quiet tiktoken
+          python3 scripts/measure_agent_tokens.py --check --require-tokens
+
       - name: Example job smoke test
         run: |
           ./build/crucible capabilities > build/capabilities.json

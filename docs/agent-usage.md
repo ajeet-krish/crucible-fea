@@ -256,14 +256,17 @@ registry at runtime; nothing is hand-maintained. P0 tools: `version`,
 `status` appears when its planned P1 command ships; `check` and `vv` are
 currently CLI-first and not exposed through MCP.
 
-Each tool call returns the same compact JSON text in `content[].text` and, when
-parseable, the same object in `structuredContent`. Nonzero command exits set
-`isError: true`; errors keep the CLI structured shape (`status`, `error.code`,
-`error.message`, `error.field`, `error.hint`). Bad arguments or unexpected
-exceptions never crash the server. `run` blocks until completion (or until the
-client cancels by closing stdin or killing the server). The wrapper runs the
-contract in-process, so no child process is orphaned; output publishing is
-atomic, so cancellation leaves no partially published output directory.
+Each tool call returns one compact JSON payload in `content[].text`;
+`structuredContent` is intentionally omitted now to avoid sending every
+payload twice. Nonzero command exits set `isError: true`; errors keep the CLI
+structured shape (`status`, `error.code`, `error.message`, `error.field`,
+`error.hint`). Bad arguments or unexpected exceptions never crash the server.
+`run` blocks until completion (or until the client cancels by closing stdin or
+killing the server) and accepts `summary: true` for the compact evidence
+summary. The wrapper runs the contract in-process, so no child process is
+orphaned; output publishing is atomic, so cancellation leaves no partially
+published output directory, though a forced kill may leave a hidden temporary
+sibling.
 
 ## Exit codes
 

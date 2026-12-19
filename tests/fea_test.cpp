@@ -4956,6 +4956,19 @@ TEST(StatusAndDiagnosticsTest, RunWritesStatusProgressAndPhaseTimings) {
     fs::remove_all(dir);
 }
 
+TEST(ContractBudgetTest, PayloadBudgetsAndSingleCopyMcp) {
+    json::Value caps = cli::capabilities_compact();
+    EXPECT_LT(caps.dump(false).size(), 12000u);
+    json::Value full = cli::capabilities();
+    EXPECT_LT(full.dump(false).size(), 25000u);
+    json::Value resp = mcp::tool_call_response(json::Value::number(1), "version",
+                                               json::Value::object());
+    std::string dump = resp.dump(false);
+    EXPECT_EQ(dump.find("structuredContent"), std::string::npos);
+    EXPECT_NE(dump.find("\"content\""), std::string::npos);
+    EXPECT_LT(dump.size(), 2000u);
+}
+
 // ==========================================================================
 // MAIN
 // ==========================================================================

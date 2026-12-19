@@ -49,6 +49,11 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   moving a run tree with its inputs; PNG plots compress with optional zlib
   (stored fallback), reducing report HTML from about 20 MB to about 0.6 MB for
   the lug example.
+- Added `scripts/measure_agent_tokens.py` reference token/byte budget probe
+  and CI gate (byte budgets plus tiktoken o200k_base); added byte-budget C++
+  tests.
+- MCP tool responses now return a single JSON payload in `content[0].text`
+  instead of duplicating it in `structuredContent`.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default
