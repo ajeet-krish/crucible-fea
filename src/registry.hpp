@@ -152,14 +152,14 @@ inline const std::vector<AnalysisCapability>& analyses() {
 inline const std::vector<CommandCapability>& commands() {
     static const std::vector<CommandCapability> v = {
         {"version", "CLI and schema versions", {}, {}, true},
-        {"capabilities", "Capability registry, profiles, exit and error codes", {}, {"--pretty"}, true},
+        {"capabilities", "Capability registry, profiles, exit and error codes", {}, {"--all", "--section", "--pretty"}, true},
         {"inspect", "Inspect a mesh: counts, bounds, element types, physical sets", {"mesh"}, {"--pretty"}, true},
         {"validate", "Validate a job against schema, mesh and capability registry", {"job"},
          {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--pretty"}, true},
         {"plan", "Estimate cost, solver and budget verdict", {"job"},
          {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--pretty"}, true},
         {"run", "Run a job with verification, explanation, plots and report", {"job"},
-         {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--pretty"}, true},
+         {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--summary", "--pretty"}, true},
         {"result", "Read a result manifest and flag provenance drift", {"run"},
          {"--summary", "--pretty"}, true},
         {"report", "Render Markdown and self-contained HTML from result.json", {"run"},
@@ -263,7 +263,7 @@ inline json::Value command_input_schema(const CommandCapability& c) {
     return schema;
 }
 
-inline json::Value capabilities_json(bool has_eigen, int hardware_threads) {
+inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool compact = false) {
     json::Value out = json::Value::object();
     out.set("name", json::Value::string("crucible"));
     out.set("version", json::Value::string(CLI_VERSION));
@@ -284,7 +284,12 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads) {
     out.set("commands", std::move(cmds));
 
     json::Value an = json::Value::array();
+    json::Value planned_ids = json::Value::array();
     for (const auto& a : analyses()) {
+        if (compact && !a.callable) {
+            planned_ids.push(json::Value::string(a.id));
+            continue;
+        }
         json::Value aj = json::Value::object();
         aj.set("id", json::Value::string(a.id));
         aj.set("title", json::Value::string(a.title));
@@ -301,6 +306,7 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads) {
         an.push(std::move(aj));
     }
     out.set("analyses", std::move(an));
+    if (compact) out.set("planned_analysis_ids", std::move(planned_ids));
     out.set("maturity_levels", string_array(maturity_levels()));
 
     json::Value solvers = json::Value::array();
@@ -380,17 +386,19 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads) {
     out.set("determinism", json::Value::string(
         "engineering values and fields_hash are deterministic for the same job, mesh, build and platform; "
         "timings are excluded"));
-    out.set("tool_schemas", [&] {
-        json::Value schemas_obj = json::Value::object();
-        for (const auto& c : commands()) {
-            if (!c.mcp_exposed) continue;
-            json::Value tool = json::Value::object();
-            tool.set("description", json::Value::string(c.summary));
-            tool.set("input_schema", command_input_schema(c));
-            schemas_obj.set(c.name, std::move(tool));
-        }
-        return schemas_obj;
-    }());
+    if (!compact) {
+        out.set("tool_schemas", [&] {
+            json::Value schemas_obj = json::Value::object();
+            for (const auto& c : commands()) {
+                if (!c.mcp_exposed) continue;
+                json::Value tool = json::Value::object();
+                tool.set("description", json::Value::string(c.summary));
+                tool.set("input_schema", command_input_schema(c));
+                schemas_obj.set(c.name, std::move(tool));
+            }
+            return schemas_obj;
+        }());
+    }
     return out;
 }
 

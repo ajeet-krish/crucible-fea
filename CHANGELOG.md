@@ -30,6 +30,19 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   modal verification adds `rigid_body_modes` and `subspace_convergence` checks
   and uses V&V pack `vv-modal-v2`.
 
+### Added
+- `capabilities --all` and `--section <name>[,<name>]`; the default
+  `capabilities` response is compact (about 1.6k tokens, no duplicated tool
+  schemas and only callable analyses plus planned analysis ids).
+- `run --summary` returns a compact evidence-carrying summary (about 600
+  tokens) with verdict, results, mandatory check statuses, failed check
+  remedies, caveats, solver, resources, field hash, output paths and drift.
+  The full result manifest remains the default and is always written to
+  `result.json`.
+- `result --summary` now includes compact verification checks and failed check
+  details, caveats, solver and resources (about 740 tokens) while keeping
+  full drift detail.
+
 ### Changed
 - Deterministic `fields_hash` values change for 2D thermal because of the
   deterministic assembly and elimination fix, and for auto static jobs at or

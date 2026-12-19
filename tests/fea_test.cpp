@@ -3736,12 +3736,27 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
 // ==========================================================================
 
 static std::pair<int, std::string> run_cli_job_capture(const std::string& job_path,
-                                                       cli::CliOverrides ov = cli::CliOverrides{}) {
+                                                       cli::CliOverrides ov = cli::CliOverrides{},
+                                                       bool summary = false) {
     std::ostringstream ss;
     std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
     int rc = 0;
     try {
-        rc = cli::run_job_command(job_path, ov, false);
+        rc = cli::run_job_command(job_path, ov, false, summary);
+    } catch (...) {
+        std::cout.rdbuf(old);
+        throw;
+    }
+    std::cout.rdbuf(old);
+    return {rc, ss.str()};
+}
+
+static std::pair<int, std::string> run_cli_result_capture(const std::string& path, bool summary) {
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int rc = 0;
+    try {
+        rc = cli::result_command(path, summary, false);
     } catch (...) {
         std::cout.rdbuf(old);
         throw;
@@ -4223,6 +4238,116 @@ TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
     }
     EXPECT_TRUE(has_rigid);
     EXPECT_TRUE(has_subspace);
+    fs::remove_all(dir);
+}
+
+TEST(CliContractTest, CapabilitiesIsCompactByDefaultWithSections) {
+    json::Value compact = cli::capabilities_compact();
+    json::Value full = cli::capabilities();
+    EXPECT_FALSE(compact.contains("tool_schemas"));
+    EXPECT_TRUE(full.contains("tool_schemas"));
+    EXPECT_TRUE(compact.contains("planned_analysis_ids"));
+    EXPECT_FALSE(compact.at("planned_analysis_ids").items().empty());
+    EXPECT_EQ(compact.at("analyses").items().size(), 3u);
+    EXPECT_EQ(full.at("analyses").items().size(), 18u);
+    for (const auto& a : compact.at("analyses").items()) {
+        EXPECT_TRUE(a.at("callable").as_bool());
+    }
+
+    json::Value section = cli::capabilities_section("profiles, exit_codes");
+    EXPECT_TRUE(section.contains("profiles"));
+    EXPECT_TRUE(section.contains("exit_codes"));
+    EXPECT_EQ(section.obj_val.size(), 2u);
+    try {
+        (void)cli::capabilities_section("not_a_section");
+        FAIL() << "unknown section must fail";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 2);
+    }
+}
+
+TEST(CliContractTest, RunSummaryAndResultSummaryCarryEvidence) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("cli_summary");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    int load_node = -1;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 && std::abs(m.nodes[i].y - 0.25) < 1e-12) load_node = i;
+    }
+    ASSERT_GE(load_node, 0);
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"summary_job\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cholesky\",\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":["
+          << load_node << "],\"components\":[0,-100]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run_summary";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture((fs::path(dir) / "job.json").string(), ov, true);
+    EXPECT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_TRUE(r.contains("solver"));
+    EXPECT_TRUE(r.contains("resources"));
+    EXPECT_TRUE(r.contains("output_dir"));
+    EXPECT_TRUE(r.contains("outputs"));
+    EXPECT_TRUE(r.contains("verification"));
+    EXPECT_FALSE(r.contains("explanation"));
+    EXPECT_FALSE(r.contains("plots"));
+    EXPECT_FALSE(r.contains("reproducibility"));
+    EXPECT_EQ(r.at("verification").at("checks").items().size(), registry::static_checks().size());
+    for (const auto& c : r.at("verification").at("checks").items()) {
+        EXPECT_TRUE(c.contains("id"));
+        EXPECT_TRUE(c.contains("status"));
+    }
+    EXPECT_LT(out.size(), 6000u);
+
+    auto [rrc, rout] = run_cli_result_capture((fs::path(dir) / "run_summary").string(), true);
+    EXPECT_EQ(rrc, 0) << rout;
+    json::Value rs = json::Value::parse(rout);
+    EXPECT_EQ(rs.at("verdict").as_string(), "verified");
+    EXPECT_TRUE(rs.contains("verification"));
+    EXPECT_TRUE(rs.contains("solver"));
+    EXPECT_TRUE(rs.contains("resources"));
+    EXPECT_FALSE(rs.contains("explanation"));
+    EXPECT_FALSE(rs.contains("outputs"));
+
+    // Failed verification summary includes failed check detail and remedy.
+    {
+        std::ofstream f(fs::path(dir) / "fail.json");
+        f << "{\"schema_version\":1,\"name\":\"summary_fail\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cg\",\"cg_max_iter\":1,\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":["
+          << load_node << "],\"components\":[0,-100]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    }
+    cli::CliOverrides fov;
+    fov.has_out = true;
+    fov.out_dir = fs::path(dir) / "run_fail";
+    fov.overwrite = true;
+    auto [frc, fout] = run_cli_job_capture((fs::path(dir) / "fail.json").string(), fov);
+    EXPECT_EQ(frc, 8) << fout;
+    auto [frrc, frout] = run_cli_result_capture((fs::path(dir) / "run_fail").string(), true);
+    EXPECT_EQ(frrc, 0) << frout;
+    json::Value frs = json::Value::parse(frout);
+    EXPECT_EQ(frs.at("verdict").as_string(), "failed");
+    EXPECT_TRUE(frs.at("verification").contains("failed_checks"));
+    ASSERT_FALSE(frs.at("verification").at("failed_checks").items().empty());
+    const auto& fc = frs.at("verification").at("failed_checks").items().front();
+    EXPECT_TRUE(fc.contains("remedy"));
+    EXPECT_TRUE(fc.contains("threshold"));
     fs::remove_all(dir);
 }
 

@@ -335,6 +335,8 @@ struct ParsedFlags {
     cli::CliOverrides ov;
     bool pretty = false;
     bool summary = false;
+    bool all = false;
+    std::string section;
     std::string positional;
 };
 
@@ -353,6 +355,10 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
             pf.pretty = true;
         } else if (arg == "--summary") {
             pf.summary = true;
+        } else if (arg == "--all") {
+            pf.all = true;
+        } else if (arg == "--section") {
+            pf.section = need_value(arg);
         } else if (arg == "--overwrite") {
             pf.ov.overwrite = true;
         } else if (arg == "--force-budget") {
@@ -451,8 +457,7 @@ int dispatch(int argc, char* argv[]) {
         return 0;
     }
     if (cmd == "capabilities") {
-        cli::print_json(cli::capabilities(), pf.pretty);
-        return 0;
+        return cli::capabilities_command(pf.pretty, pf.all, pf.section);
     }
     if (cmd == "inspect") {
         if (pf.positional.empty())
@@ -472,7 +477,7 @@ int dispatch(int argc, char* argv[]) {
     if (cmd == "run") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "job", "run requires a job JSON path");
-        return cli::run_job_command(pf.positional, pf.ov, pf.pretty);
+        return cli::run_job_command(pf.positional, pf.ov, pf.pretty, pf.summary);
     }
     if (cmd == "result") {
         if (pf.positional.empty())

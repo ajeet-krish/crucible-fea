@@ -51,16 +51,22 @@ the run directory. `--pretty` is for humans and costs more tokens.
    ```sh
    build/crucible validate my_job.json
    build/crucible plan my_job.json
-   build/crucible run my_job.json
+   build/crucible run my_job.json --summary
    build/crucible result runs/<name> --summary
    build/crucible report runs/<name>
    ```
 
+   `capabilities` is compact by default and about 1.6k tokens; add
+   `--all` for the full registry including tool schemas, or
+   `--section <name>[,<name>]` for one or more top-level sections.
    `plan` returns estimated peak memory, recommended solver and
-   `budget.verdict`. `run` returns the result manifest and writes
-   `result.json`, `verification.json`, `report.md`, `report.html`, plots,
-   field files and logs. `report` re-renders Markdown and self-contained HTML
-   from `result.json` and plot files alone.
+   `budget.verdict`. `run` writes `result.json`, `verification.json`,
+   `report.md`, `report.html`, plots, field files and logs. Without flags,
+   `run` prints the full result manifest unchanged; `run --summary` prints the
+   compact evidence summary (verdict, results, check ids and statuses, failed
+   check remedies, caveats, solver, resources, field hash, output paths and
+   drift). `report` re-renders Markdown and self-contained HTML from
+   `result.json` and plot files alone.
 
 ## Minimal job
 
@@ -279,8 +285,12 @@ bounds for a field, or the remedy for a failed check.
 ## Reading results
 
 `crucible result <run_dir> --summary` returns status, verdict, maturity, V&V
-pack, key engineering results, error (if any), `fields_hash` and the drift
-object, without loading plots or explanation text.
+pack, key engineering results, error (if any), `fields_hash`, solver and
+resources summary, compact verification checks (all check ids and statuses,
+failed check details with remedies, caveats, threshold overrides) and the
+drift object, without loading plots or explanation text. `crucible run
+--summary` returns the same evidence summary plus `output_dir` and `outputs`
+artifacts; the full manifest remains in `result.json`.
 
 `result.json` keys for engineering values carry units in their names:
 `max_displacement_m`, `max_von_mises_pa`, `min_temperature_k`,

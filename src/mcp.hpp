@@ -116,7 +116,10 @@ inline std::pair<int, std::string> run_contract_tool(const std::string& name,
             cli::print_json(v, pretty);
             rc = 0;
         } else if (name == "capabilities") {
-            cli::print_json(cli::capabilities(), pretty);
+            const std::string section = arg_string(args, "section");
+            if (!section.empty()) cli::print_json(cli::capabilities_section(section), pretty);
+            else if (arg_bool(args, "all")) cli::print_json(cli::capabilities(), pretty);
+            else cli::print_json(cli::capabilities_compact(), pretty);
         } else if (name == "inspect") {
             const std::string mesh = arg_string(args, "mesh");
             if (mesh.empty()) job::fail(2, "usage_error", "mesh", "inspect requires a mesh path", "pass the mesh path in arguments.mesh; call tools/list for inputSchema");
@@ -132,7 +135,7 @@ inline std::pair<int, std::string> run_contract_tool(const std::string& name,
         } else if (name == "run") {
             const std::string jobp = arg_string(args, "job");
             if (jobp.empty()) job::fail(2, "usage_error", "job", "run requires a job path", "pass the job path in arguments.job; call tools/list for inputSchema");
-            rc = cli::run_job_command(jobp, overrides_from_args(args), pretty);
+            rc = cli::run_job_command(jobp, overrides_from_args(args), pretty, arg_bool(args, "summary"));
         } else if (name == "result") {
             const std::string runp = arg_string(args, "run");
             if (runp.empty()) job::fail(2, "usage_error", "run", "result requires a run directory or result.json path", "pass the run directory in arguments.run; call tools/list for inputSchema");

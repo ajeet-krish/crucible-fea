@@ -160,7 +160,122 @@ inline json::Value make_object(std::initializer_list<std::pair<const char*, json
 // ------------------------------------------------------------------
 inline json::Value capabilities() {
     registry::validate_registry();
-    return registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads());
+    return registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), false);
+}
+
+inline json::Value capabilities_compact() {
+    registry::validate_registry();
+    return registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), true);
+}
+
+inline std::string trim_copy(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+    return s.substr(a, b - a);
+}
+
+inline json::Value capabilities_section(const std::string& section_csv) {
+    registry::validate_registry();
+    json::Value full = capabilities();
+    json::Value out = json::Value::object();
+    size_t start = 0;
+    bool any = false;
+    while (start <= section_csv.size()) {
+        size_t comma = section_csv.find(',', start);
+        std::string key = trim_copy(section_csv.substr(
+            start, comma == std::string::npos ? std::string::npos : comma - start));
+        if (key.empty()) {
+            job::fail(2, "usage_error", "section",
+                      "capabilities --section requires a section name",
+                      "available sections: " + job::list_keys(
+                          [&] { std::vector<std::string> k; for (const auto& kv : full.obj_val) k.push_back(kv.first); return k; }(), 30));
+        }
+        if (!full.contains(key)) {
+            job::fail(2, "usage_error", "section",
+                      "unknown capabilities section '" + key + "'",
+                      "available sections: " + job::list_keys(
+                          [&] { std::vector<std::string> k; for (const auto& kv : full.obj_val) k.push_back(kv.first); return k; }(), 30));
+        }
+        out.set(key, full.at(key));
+        any = true;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (!any) {
+        job::fail(2, "usage_error", "section", "no capabilities section requested");
+    }
+    return out;
+}
+
+inline int capabilities_command(bool pretty, bool all, const std::string& section) {
+    try {
+        if (!section.empty()) {
+            print_json(capabilities_section(section), pretty);
+        } else if (all) {
+            print_json(capabilities(), pretty);
+        } else {
+            print_json(capabilities_compact(), pretty);
+        }
+        return 0;
+    } catch (const job::JobException& e) {
+        print_json(job::error_json(e.failure), pretty);
+        return e.failure.exit_code;
+    }
+}
+
+// Compact, evidence-carrying summary shared by `result --summary` and
+// `run --summary`. Full detail remains in result.json and full result output.
+inline json::Value build_summary_json(const json::Value& full, const json::Value& drift,
+                                      bool include_artifacts) {
+    json::Value sm = json::Value::object();
+    for (const char* k : {"schema_version", "status", "name", "analysis", "verdict",
+                          "maturity", "vv_pack", "results", "error"}) {
+        const json::Value* f = full.find(k);
+        if (f) sm.set(k, *f);
+    }
+    if (const json::Value* fh = full.find("fields_hash")) {
+        sm.set("fields_hash", *fh);
+    } else if (const json::Value* rp = full.find("reproducibility")) {
+        if (rp->contains("fields_hash")) sm.set("fields_hash", rp->at("fields_hash"));
+    }
+    if (const json::Value* solver = full.find("solver")) sm.set("solver", *solver);
+    if (const json::Value* resources = full.find("resources")) sm.set("resources", *resources);
+    if (const json::Value* od = full.find("output_dir")) sm.set("output_dir", *od);
+    if (include_artifacts) {
+        if (const json::Value* outputs = full.find("outputs")) sm.set("outputs", *outputs);
+    }
+    if (const json::Value* ver = full.find("verification")) {
+        if (ver->is_object()) {
+            json::Value cv = json::Value::object();
+            if (const json::Value* vv = ver->find("verdict")) cv.set("verdict", *vv);
+            if (const json::Value* pol = ver->find("policy")) cv.set("policy", *pol);
+            json::Value checks = json::Value::array();
+            json::Value failed = json::Value::array();
+            if (const json::Value* ch = ver->find("checks")) {
+                if (ch->is_array()) {
+                    for (const auto& c : ch->items()) {
+                        if (!c.is_object()) continue;
+                        json::Value cs = json::Value::object();
+                        if (const json::Value* id = c.find("id")) cs.set("id", *id);
+                        if (const json::Value* st = c.find("status")) cs.set("status", *st);
+                        checks.push(std::move(cs));
+                        const json::Value* st = c.find("status");
+                        if (st && st->is_string() && st->as_string() != "pass") failed.push(c);
+                    }
+                }
+            }
+            cv.set("checks", std::move(checks));
+            if (!failed.items().empty()) cv.set("failed_checks", std::move(failed));
+            if (const json::Value* cvv = ver->find("caveats")) cv.set("caveats", *cvv);
+            if (const json::Value* ovr = ver->find("threshold_overrides")) {
+                if (ovr->is_object() && !ovr->obj_val.empty()) cv.set("threshold_overrides", *ovr);
+            }
+            sm.set("verification", std::move(cv));
+        }
+    }
+    sm.set("drift", drift);
+    return sm;
 }
 
 // ------------------------------------------------------------------
@@ -324,19 +439,7 @@ inline int result_command(const std::string& path, bool summary, bool pretty) {
         json::Value out = v;
         out.set("drift", drift);
         if (summary) {
-            json::Value sm = json::Value::object();
-            for (const char* k : {"schema_version", "status", "name", "analysis", "verdict",
-                                  "maturity", "vv_pack", "results", "error"}) {
-                const json::Value* f = out.find(k);
-                if (f) sm.set(k, *f);
-            }
-            sm.set("fields_hash", [&] {
-                const json::Value* rp = out.find("reproducibility");
-                if (rp && rp->contains("fields_hash")) return rp->at("fields_hash");
-                return json::Value::string("");
-            }());
-            sm.set("drift", out.at("drift"));
-            print_json(sm, pretty);
+            print_json(build_summary_json(out, drift, false), pretty);
         } else {
             print_json(out, pretty);
         }
@@ -525,7 +628,8 @@ inline std::string fields_hash_thermal(const std::vector<double>& T) {
     return "sha256:" + h.hex();
 }
 
-inline int run_job_command(const std::string& job_path, const CliOverrides& ov, bool pretty) {
+inline int run_job_command(const std::string& job_path, const CliOverrides& ov, bool pretty,
+                           bool summary = false) {
     using clock = std::chrono::steady_clock;
     const auto t_wall = clock::now();
 
@@ -1194,7 +1298,14 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
         }
         publish_dir(temp_dir, j.output_dir, j.overwrite);
         temp_created = false;
-        print_json(final_result, pretty);
+        if (summary) {
+            json::Value drift0 = json::Value::object();
+            drift0.set("drift_detected", json::Value::boolean(false));
+            drift0.set("message", json::Value::string("fresh run; current job and mesh match the provenance manifest"));
+            print_json(build_summary_json(final_result, drift0, true), pretty);
+        } else {
+            print_json(final_result, pretty);
+        }
         return 0;
     } catch (const job::JobException& e) {
         if (temp_created) {

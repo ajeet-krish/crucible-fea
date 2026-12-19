@@ -78,16 +78,18 @@ Consumers can use `find_package(crucible-fea CONFIG REQUIRED)` and link
 ## Quick start
 
 ```sh
-# Discover commands, analyses, maturity, schemas, exit codes and MCP tools
+# Discover commands, analyses, maturity, exit codes and tool schemas
+# Compact by default; use --all or --section <name> for the full registry
 ./build/crucible capabilities
 
 # Inspect a mesh: nodes, DOFs, bounds, element types, physical sets
 ./build/crucible inspect examples/meshes/lug_bracket.msh
 
 # Validate, cost-plan, run, read the verdict and render the report
+# run --summary prints a compact evidence summary; omit it for the full manifest
 ./build/crucible validate examples/jobs/lug_static.json
 ./build/crucible plan examples/jobs/lug_static.json
-./build/crucible run examples/jobs/lug_static.json
+./build/crucible run examples/jobs/lug_static.json --summary
 ./build/crucible result examples/jobs/runs/lug_static --summary
 ./build/crucible report examples/jobs/runs/lug_static
 
@@ -142,7 +144,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               115 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               117 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference

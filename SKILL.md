@@ -12,9 +12,12 @@ Do not call solver drivers directly.
 
 - All inputs are SI. Reject millimetre values before running.
 - Workflow: `capabilities` -> `inspect <mesh>` -> write `job.json` ->
-  `validate` -> `plan` -> `run` -> `result <run_dir> --summary` ->
-  `report <run_dir>`.
+  `validate` -> `plan` -> `run <job> --summary` -> optional
+  `result <run_dir> --summary` -> `report <run_dir>`. `run --summary` prints a
+  compact evidence summary; the full manifest is always in `result.json`.
 - Every contract command prints compact JSON. Add `--pretty` only for humans.
+  `capabilities` is compact by default; use `--all` or `--section <name>` for
+  the full registry or one section.
 - Solver logs go to `<run_dir>/logs/solver.log`, never stdout.
 - `run` refuses to overwrite unless `overwrite: true` or `--overwrite`.
 - Default jobs use the balanced profile: half the hardware threads, 4096 MB,
@@ -29,7 +32,7 @@ build/crucible capabilities
 build/crucible inspect path/to/mesh.msh
 build/crucible validate path/to/job.json
 build/crucible plan path/to/job.json
-build/crucible run path/to/job.json
+build/crucible run path/to/job.json --summary
 build/crucible result path/to/runs/<name> --summary
 build/crucible report path/to/runs/<name>
 ```
