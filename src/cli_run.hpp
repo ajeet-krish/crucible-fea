@@ -143,6 +143,95 @@ inline std::string temp_sibling(const fs::path& target, const char* tag) {
            std::to_string(static_cast<long long>(getpid()));
 }
 
+inline fs::path status_sidecar_path(const fs::path& output_dir) {
+    return fs::path(output_dir.string() + ".status.json");
+}
+
+inline void atomic_write_json_file(const fs::path& path, const json::Value& value) {
+    std::error_code ec;
+    if (!path.parent_path().empty()) fs::create_directories(path.parent_path(), ec);
+    const fs::path tmp = path.parent_path() / temp_sibling(path, "tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        if (!f) return;
+        f << value.dump(true) << "\n";
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ec2;
+        fs::remove(tmp, ec2);
+    }
+}
+
+inline json::Value status_json(const std::string& name, const std::string& analysis,
+                               const std::string& output_dir, int sequence,
+                               const std::string& status, const std::string& phase,
+                               const std::string& verdict, int exit_code,
+                               const std::string& error_code) {
+    json::Value o = json::Value::object();
+    o.set("schema_version", json::Value::number(1));
+    o.set("sequence", json::Value::number(sequence));
+    o.set("name", json::Value::string(name));
+    o.set("analysis", json::Value::string(analysis));
+    o.set("output_dir", json::Value::string(output_dir));
+    o.set("status", json::Value::string(status));
+    o.set("phase", json::Value::string(phase));
+    if (!verdict.empty()) o.set("verdict", json::Value::string(verdict));
+    o.set("exit_code", json::Value::number(exit_code));
+    if (!error_code.empty()) o.set("error_code", json::Value::string(error_code));
+    return o;
+}
+
+inline void emit_progress_event(const std::string& event, const std::string& name,
+                                const std::string& analysis, int sequence,
+                                const std::string& phase, const std::string& status,
+                                const std::string& verdict, int exit_code) {
+    json::Value ev = json::Value::object();
+    ev.set("event", json::Value::string(event));
+    ev.set("sequence", json::Value::number(sequence));
+    ev.set("name", json::Value::string(name));
+    ev.set("analysis", json::Value::string(analysis));
+    if (!phase.empty()) ev.set("phase", json::Value::string(phase));
+    if (!status.empty()) ev.set("status", json::Value::string(status));
+    if (!verdict.empty()) ev.set("verdict", json::Value::string(verdict));
+    if (exit_code >= 0) ev.set("exit_code", json::Value::number(exit_code));
+    std::cerr << ev.dump(false) << "\n";
+    std::cerr.flush();
+}
+
+inline int status_command(const std::string& path_arg, bool pretty) {
+    try {
+        fs::path raw = fs::absolute(path_arg).lexically_normal();
+        fs::path chosen;
+        if (fs::is_regular_file(raw)) chosen = raw;
+        else if (fs::exists(raw / "status.json")) chosen = raw / "status.json";
+        else {
+            fs::path side = status_sidecar_path(raw);
+            if (fs::exists(side)) chosen = side;
+        }
+        if (chosen.empty() || !fs::exists(chosen)) {
+            job::fail(7, "io_error", "run",
+                      "status file not found for: " + raw.string(),
+                      "pass a run directory or the job output_dir; live status is written to <output_dir>.status.json");
+        }
+        json::Value v;
+        try {
+            v = json::Value::parse_file(chosen.string());
+        } catch (const json::ParseError& e) {
+            job::fail(3, "schema_error", "status", std::string("invalid status JSON: ") + e.what());
+        }
+        print_json(v, pretty);
+        return 0;
+    } catch (const job::JobException& e) {
+        print_json(job::error_json(e.failure), pretty);
+        return e.failure.exit_code;
+    } catch (const std::exception& e) {
+        job::JobFailure f{"io_error", e.what(), "status", "", 7};
+        print_json(job::error_json(f), pretty);
+        return 7;
+    }
+}
+
 inline json::Value error_object(const job::JobFailure& f) {
     json::Value err = json::Value::object();
     err.set("code", json::Value::string(f.code));
@@ -360,7 +449,7 @@ inline int plan_command(const std::string& job_path, const CliOverrides& ov, boo
     }
 }
 
-inline json::Value drift_check(const json::Value& result) {
+inline json::Value drift_check(const json::Value& result, const fs::path& base_dir = fs::path()) {
     json::Value d = json::Value::object();
     bool drift = false;
     std::vector<std::string> reasons;
@@ -375,28 +464,45 @@ inline json::Value drift_check(const json::Value& result) {
         drift = true;
         reasons.push_back("missing reproducibility manifest");
     } else {
-        auto check_file = [&](const char* file_key, const char* hash_key, const char* label) {
+        auto check_file = [&](const char* file_key, const char* relative_key,
+                              const char* hash_key, const char* label) {
             json::Value f = json::Value::object();
             std::string file = (rep->contains(file_key) && rep->at(file_key).is_string())
                                    ? rep->at(file_key).as_string() : "";
+            std::string rel = (rep->contains(relative_key) && rep->at(relative_key).is_string())
+                                  ? rep->at(relative_key).as_string() : "";
             std::string stored = (rep->contains(hash_key) && rep->at(hash_key).is_string())
                                      ? rep->at(hash_key).as_string() : "";
-            f.set("file", json::Value::string(file));
+            std::string chosen = file;
+            bool resolved = false;
+            if (!file.empty() && fs::exists(file)) {
+                resolved = true;
+            } else if (!rel.empty() && !base_dir.empty()) {
+                fs::path candidate = (base_dir / rel).lexically_normal();
+                std::error_code ec;
+                if (fs::exists(candidate, ec)) {
+                    chosen = candidate.string();
+                    resolved = true;
+                }
+            }
+            f.set("file", json::Value::string(chosen));
+            if (!rel.empty()) f.set("relative_file", json::Value::string(rel));
             f.set("stored_sha256", json::Value::string(stored));
-            if (file.empty() || stored.empty()) {
+            if ((file.empty() && rel.empty()) || stored.empty()) {
                 f.set("status", json::Value::string("missing_provenance"));
                 drift = true;
                 reasons.push_back(std::string("missing provenance hash for ") + label);
-            } else if (!fs::exists(file)) {
+            } else if (!resolved) {
                 f.set("status", json::Value::string("missing_file"));
                 drift = true;
-                reasons.push_back(std::string(label) + " file no longer exists: " + file);
+                reasons.push_back(std::string(label) + " file no longer exists: " +
+                                  (file.empty() ? rel : file));
             } else {
                 std::string cur;
-                if (!hashutil::sha256_file(file, cur)) {
+                if (!hashutil::sha256_file(chosen, cur)) {
                     f.set("status", json::Value::string("unreadable"));
                     drift = true;
-                    reasons.push_back(std::string(label) + " file cannot be read: " + file);
+                    reasons.push_back(std::string(label) + " file cannot be read: " + chosen);
                 } else {
                     f.set("current_sha256", json::Value::string("sha256:" + cur));
                     if (stored == "sha256:" + cur || stored == cur) {
@@ -410,8 +516,8 @@ inline json::Value drift_check(const json::Value& result) {
             }
             d.set(label, std::move(f));
         };
-        check_file("job_file", "job_sha256", "job");
-        check_file("mesh_file", "mesh_sha256", "mesh");
+        check_file("job_file", "job_file_relative", "job_sha256", "job");
+        check_file("mesh_file", "mesh_file_relative", "mesh_sha256", "mesh");
     }
     d.set("drift_detected", json::Value::boolean(drift));
     std::string msg;
@@ -452,7 +558,7 @@ inline int result_command(const std::string& path, bool summary, bool pretty) {
                           "re-run the job with this CLI version or use a compatible reader");
             }
         }
-        json::Value drift = drift_check(v);
+        json::Value drift = drift_check(v, p.parent_path());
         json::Value out = v;
         out.set("drift", drift);
         if (summary) {
@@ -587,7 +693,7 @@ inline int report_command(const std::string& run_dir_arg, bool pretty) {
                           std::to_string(registry::SCHEMA_VERSION),
                       "re-run the job with this CLI version or use a compatible reader");
         }
-        json::Value drift = drift_check(result);
+        json::Value drift = drift_check(result, dir);
         std::string md = explain::render_markdown(result, drift, dir.string());
         std::string html = explain::render_html(result, drift, dir.string());
         write_text_atomic(dir / "report.md", md);
@@ -732,12 +838,36 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
     job::Job j;
     fs::path temp_dir;
     bool temp_created = false;
+    fs::path status_path;
+    bool status_active = false;
+    int status_seq = 0;
+    int progress_seq = 0;
 
     auto wall_s = [&]() {
         return std::chrono::duration<double>(clock::now() - t_wall).count();
     };
+    auto update_status = [&](const std::string& status, const std::string& phase,
+                             const std::string& verdict, int exit_code,
+                             const std::string& error_code) {
+        if (!status_active) return;
+        ++status_seq;
+        atomic_write_json_file(status_path,
+                               status_json(j.name, j.analysis, j.output_dir.string(), status_seq,
+                                           status, phase, verdict, exit_code, error_code));
+    };
+    auto emit_progress = [&](const std::string& event, const std::string& phase,
+                             const std::string& status, const std::string& verdict,
+                             int exit_code) {
+        if (!status_active) return;
+        ++progress_seq;
+        emit_progress_event(event, j.name, j.analysis, progress_seq, phase, status, verdict, exit_code);
+    };
 
     auto print_failure = [&](const job::JobFailure& f) {
+        if (status_active) {
+            update_status("error", "done", "failed", f.exit_code, f.code);
+            emit_progress("run_finished", "done", "error", "failed", f.exit_code);
+        }
         json::Value out = job::error_json(f);
         out.set("schema_version", json::Value::number(registry::SCHEMA_VERSION));
         out.set("name", json::Value::string(j.name));
@@ -779,6 +909,10 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
     try {
         j = job::load_job(job_path);
         apply_overrides(j, ov);
+        status_path = status_sidecar_path(j.output_dir);
+        status_active = true;
+        update_status("running", "prepare", "", 0, "");
+        emit_progress("run_started", "prepare", "running", "", -1);
         Mesh m = job::load_mesh(j);
         job::validate_job(j, m);
         job::apply_to_mesh(j, m);
@@ -835,6 +969,10 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
         if (ov.memory_mb >= 0) cmd_line += " --memory-mb " + std::to_string(ov.memory_mb);
         if (ov.timeout_s >= 0.0) cmd_line += " --timeout-s " + std::to_string(ov.timeout_s);
         if (ov.experimental) cmd_line += " --experimental";
+
+        update_status("running", "solve", "", 0, "");
+        emit_progress("phase", "prepare", "done", "", -1);
+        emit_progress("phase", "solve", "started", "", -1);
 
         std::error_code ec;
         fs::create_directories(j.output_dir.parent_path(), ec);
@@ -900,6 +1038,11 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     solver_obj.set("iterations", json::Value::number(res.cg_iterations));
                     solver_obj.set("converged", json::Value::boolean(is_cg ? res.cg_converged : true));
                     solver_obj.set("solve_time_ms", json::Value::number(res.solve_time_ms));
+                    solver_obj.set("assembly_time_ms", json::Value::number(res.assembly_time_ms));
+                    solver_obj.set("csr_time_ms", json::Value::number(res.csr_time_ms));
+                    solver_obj.set("setup_time_ms", json::Value::number(res.setup_time_ms));
+                    solver_obj.set("solve_only_time_ms", json::Value::number(res.solve_only_time_ms));
+                    solver_obj.set("postprocess_time_ms", json::Value::number(res.postprocess_time_ms));
 
                     double max_disp = 0.0;
                     int max_node = -1;
@@ -1240,6 +1383,11 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 output_names.clear();
             }
 
+            if (failed) emit_progress("phase", "solve", "failed", "", -1);
+            else emit_progress("phase", "solve", "done", "", -1);
+            update_status("running", "output", "", 0, "");
+            emit_progress("phase", "output", "started", "", -1);
+
             // Reproducibility and result construction (success or verification failure).
             json::Value reproducibility = explain::build_reproducibility(
                 j, m, g_exe_path, cmd_line, bundle, fields_hash, plan.budget);
@@ -1329,14 +1477,26 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     std::ofstream hf(temp_dir / "report.html");
                     hf << html;
                 }
+                if (auto* res = final_result.find("resources")) {
+                    res->set("peak_rss_mb", json::Value::number(runtime::peak_rss_mb()));
+                }
+                if (failure.code == "cancelled" || failure.code == "timeout" ||
+                    failure.code == "memory_budget_exceeded") {
+                    final_result.set("cancel_reason", json::Value::string(failure.code));
+                }
                 {
                     std::ofstream rf(temp_dir / "result.json");
                     rf << final_result.dump(true) << "\n";
                 }
                 if (ver_failed) vv::write_manifest(temp_dir, bundle, fields_hash);
+                atomic_write_json_file(temp_dir / "status.json",
+                                       status_json(j.name, j.analysis, j.output_dir.string(),
+                                                   status_seq + 1, "error", "done", "failed",
+                                                   failure.exit_code, failure.code));
             } else {
                 // Success path: verification passed and plots/fields are in temp.
                 add_output("vv_manifest.json");
+                add_output("status.json");
                 json::Value out = json::Value::object();
                 out.set("schema_version", json::Value::number(registry::SCHEMA_VERSION));
                 out.set("status", json::Value::string("ok"));
@@ -1381,11 +1541,18 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     std::ofstream hf(temp_dir / "report.html");
                     hf << html;
                 }
+                if (auto* res = out.find("resources")) {
+                    res->set("peak_rss_mb", json::Value::number(runtime::peak_rss_mb()));
+                }
                 {
                     std::ofstream rf(temp_dir / "result.json");
                     rf << out.dump(true) << "\n";
                 }
                 vv::write_manifest(temp_dir, bundle, fields_hash);
+                atomic_write_json_file(temp_dir / "status.json",
+                                       status_json(j.name, j.analysis, j.output_dir.string(),
+                                                   status_seq + 1, "ok", "done", bundle.verdict,
+                                                   0, ""));
                 final_result = out;
             }
         }
@@ -1395,10 +1562,22 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 publish_dir(temp_dir, j.output_dir, j.overwrite);
                 temp_created = false;
             }
+            emit_progress("phase", "output", "done", "", -1);
+            emit_progress("phase", "publish", "done", "", -1);
             return print_failure(failure);
         }
         publish_dir(temp_dir, j.output_dir, j.overwrite);
         temp_created = false;
+        {
+            std::string v = "failed";
+            if (const json::Value* vv = final_result.find("verdict")) {
+                if (vv->is_string()) v = vv->as_string();
+            }
+            update_status("ok", "done", v, 0, "");
+            emit_progress("phase", "output", "done", "", -1);
+            emit_progress("phase", "publish", "done", "", -1);
+            emit_progress("run_finished", "done", "ok", v, 0);
+        }
         if (summary) {
             json::Value drift0 = json::Value::object();
             drift0.set("drift_detected", json::Value::boolean(false));

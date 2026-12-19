@@ -457,6 +457,11 @@ struct SolveResult {
     long long estimated_peak_mb = 0;
     long long estimated_dofs = 0;
     std::vector<double> reactions;  // K_orig * u - f_applied at constrained DOFs
+    double assembly_time_ms = 0.0;
+    double csr_time_ms = 0.0;
+    double setup_time_ms = 0.0;
+    double solve_only_time_ms = 0.0;
+    double postprocess_time_ms = 0.0;
 };
 
 // Shared auto preconditioner policy used by plan and solve.
@@ -515,10 +520,16 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     }
     runtime::check_interrupt_now();
 
+    auto ms_between = [](std::chrono::high_resolution_clock::time_point a,
+                         std::chrono::high_resolution_clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+
     // 1. Assemble
     if (config.verbose) std::cout << "Assembling global stiffness matrix..." << std::endl;
     auto K_coo = assemble(m, config.integration);
     runtime::check_interrupt_now();
+    const auto t_after_assembly = std::chrono::high_resolution_clock::now();
     if (config.verbose) std::cout << "  COO entries: " << K_coo.val.size() << std::endl;
 
     // 2. Build RHS
@@ -537,6 +548,8 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
         K_csr = K_coo.to_csr();
         apply_dirichlet_elimination(K_csr, f, m);
     }
+    runtime::check_interrupt_now();
+    const auto t_after_csr = std::chrono::high_resolution_clock::now();
     if (config.verbose) std::cout << "  CSR non-zeros: " << K_csr.values.size() << std::endl;
 
     // 4. Solver chosen during preflight
@@ -548,10 +561,20 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     bool cg_conv = false;
     auto prec_type = config.prec;
     auto final_prec = prec_type;
+    double setup_time_ms = 0.0;
+    double solve_only_time_ms = 0.0;
 
     if (chosen == LinearSolverType::EIGEN_LDLT) {
         if (config.verbose) std::cout << "Solving with Eigen SimplicialLDLT..." << std::endl;
-        u = solve_eigen_ldlt(K_csr, f);
+        EigenLDLTFactor factor;
+        const auto ts = std::chrono::high_resolution_clock::now();
+        factor.factor(K_csr);
+        const auto tt = std::chrono::high_resolution_clock::now();
+        runtime::check_interrupt_now();
+        u = factor.solve(f);
+        const auto te = std::chrono::high_resolution_clock::now();
+        setup_time_ms = ms_between(ts, tt);
+        solve_only_time_ms = ms_between(tt, te);
     } else if (chosen == LinearSolverType::CG) {
         if (prec_type == preconditioners::PreconditionerType::JACOBI && m.num_dofs() > 5000) {
             prec_type = auto_select_preconditioner(K_csr);
@@ -564,34 +587,54 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
 
         if (prec_type == preconditioners::PreconditionerType::IC0) {
             preconditioners::IncompleteCholesky M;
+            const auto ts = std::chrono::high_resolution_clock::now();
             M.setup(K_csr);
+            const auto tt = std::chrono::high_resolution_clock::now();
             CGSolver cg(config.cg_max_iter, config.cg_tol);
             auto result = cg.solve(K_csr, f, M);
+            const auto te = std::chrono::high_resolution_clock::now();
+            setup_time_ms = ms_between(ts, tt);
+            solve_only_time_ms = ms_between(tt, te);
             u = result.x;
             cg_iters = result.iterations;
             cg_conv = result.converged;
             final_prec = prec_type;
         } else if (prec_type == preconditioners::PreconditionerType::SSOR) {
             preconditioners::SSOR M(1.0);
+            const auto ts = std::chrono::high_resolution_clock::now();
             M.setup(K_csr);
+            const auto tt = std::chrono::high_resolution_clock::now();
             CGSolver cg(config.cg_max_iter, config.cg_tol);
             auto result = cg.solve(K_csr, f, M);
+            const auto te = std::chrono::high_resolution_clock::now();
+            setup_time_ms = ms_between(ts, tt);
+            solve_only_time_ms = ms_between(tt, te);
             u = result.x;
             cg_iters = result.iterations;
             cg_conv = result.converged;
         } else if (prec_type == preconditioners::PreconditionerType::BLOCK_JACOBI) {
             preconditioners::BlockJacobi M(m.effective_dim());
+            const auto ts = std::chrono::high_resolution_clock::now();
             M.setup(K_csr);
+            const auto tt = std::chrono::high_resolution_clock::now();
             CGSolver cg(config.cg_max_iter, config.cg_tol);
             auto result = cg.solve(K_csr, f, M);
+            const auto te = std::chrono::high_resolution_clock::now();
+            setup_time_ms = ms_between(ts, tt);
+            solve_only_time_ms = ms_between(tt, te);
             u = result.x;
             cg_iters = result.iterations;
             cg_conv = result.converged;
         } else {
             preconditioners::Jacobi M;
+            const auto ts = std::chrono::high_resolution_clock::now();
             M.setup(K_csr);
+            const auto tt = std::chrono::high_resolution_clock::now();
             CGSolver cg(config.cg_max_iter, config.cg_tol);
             auto result = cg.solve(K_csr, f, M);
+            const auto te = std::chrono::high_resolution_clock::now();
+            setup_time_ms = ms_between(ts, tt);
+            solve_only_time_ms = ms_between(tt, te);
             u = result.x;
             cg_iters = result.iterations;
             cg_conv = result.converged;
@@ -604,11 +647,18 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
         }
     } else {
         if (config.verbose) std::cout << "Solving with Cholesky..." << std::endl;
+        const auto ts = std::chrono::high_resolution_clock::now();
         auto K_dense = DenseMatrix::from_csr(K_csr);
         CholeskySolver chol;
         chol.factor(K_dense);
+        const auto tt = std::chrono::high_resolution_clock::now();
+        runtime::check_interrupt_now();
         u = chol.solve(f);
+        const auto te = std::chrono::high_resolution_clock::now();
+        setup_time_ms = ms_between(ts, tt);
+        solve_only_time_ms = ms_between(tt, te);
     }
+    const auto t_after_solver = std::chrono::high_resolution_clock::now();
 
     // Reaction forces at constrained DOFs from original K and applied loads:
     // R_c = (K_orig * u)_c - f_applied_c.
@@ -638,9 +688,13 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     // 6. Post-process
     if (config.verbose) std::cout << "Computing stresses..." << std::endl;
     auto stresses = postprocess::compute_all_stresses(m, u);
+    runtime::check_interrupt_now();
 
     auto t_end = std::chrono::high_resolution_clock::now();
     double solve_time = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+    const double assembly_time_ms = ms_between(t_start, t_after_assembly);
+    const double csr_time_ms = ms_between(t_after_assembly, t_after_csr);
+    const double postprocess_time_ms = ms_between(t_after_solver, t_end);
 
     double max_disp = 0.0;
     const int dim = m.effective_dim();
@@ -666,7 +720,9 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     }
 
     return { u, stresses, K_csr, f, cg_iters, solve_time, cg_conv, final_prec,
-             chosen, peak_bytes / (1024LL * 1024LL), est.dofs, std::move(reactions) };
+             chosen, peak_bytes / (1024LL * 1024LL), est.dofs, std::move(reactions),
+             assembly_time_ms, csr_time_ms, setup_time_ms, solve_only_time_ms,
+             postprocess_time_ms };
 }
 
 inline SolveResult solve(Mesh& m, bool use_cg = false,

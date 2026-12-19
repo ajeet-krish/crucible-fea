@@ -3532,6 +3532,50 @@ TEST(ExplanationAndReportTest, CoversQuestionsAndRendersFromResultAlone) {
     std::filesystem::remove_all(dir);
 }
 
+TEST(DriftTest, ResolvesRelativeProvenanceAfterTreeRelocation) {
+    namespace fs = std::filesystem;
+    std::string base = test_tmp_dir("drift_relocate");
+    fs::path root = fs::path(base) / "root_a";
+    fs::create_directories(root / "work" / "runs" / "run");
+    std::string job = (root / "work" / "job.json").string();
+    std::string mesh = (root / "work" / "mesh.msh").string();
+    std::string run_dir = (root / "work" / "runs" / "run").string();
+    { std::ofstream f(job); f << "{\"a\":1}\n"; }
+    { std::ofstream f(mesh); f << "mesh-v1\n"; }
+    std::string jh, mh;
+    ASSERT_TRUE(hashutil::sha256_file(job, jh));
+    ASSERT_TRUE(hashutil::sha256_file(mesh, mh));
+    json::Value result = json::Value::object();
+    result.set("schema_version", json::Value::number(1));
+    json::Value rep = json::Value::object();
+    rep.set("job_file", json::Value::string(job));
+    rep.set("job_file_relative", json::Value::string("../../job.json"));
+    rep.set("job_sha256", json::Value::string("sha256:" + jh));
+    rep.set("mesh_file", json::Value::string(mesh));
+    rep.set("mesh_file_relative", json::Value::string("../../mesh.msh"));
+    rep.set("mesh_sha256", json::Value::string("sha256:" + mh));
+    result.set("reproducibility", rep);
+    auto d0 = cli::drift_check(result, fs::path(run_dir));
+    EXPECT_FALSE(d0.at("drift_detected").as_bool());
+    EXPECT_EQ(d0.at("job").at("status").as_string(), "match");
+
+    // Move the whole tree; absolute paths are stale, relative paths resolve.
+    fs::path root_b = fs::path(base) / "root_b";
+    fs::rename(root, root_b);
+    fs::path moved_run = root_b / "work" / "runs" / "run";
+    auto d1 = cli::drift_check(result, moved_run);
+    EXPECT_FALSE(d1.at("drift_detected").as_bool());
+    EXPECT_EQ(d1.at("job").at("status").as_string(), "match");
+    EXPECT_EQ(d1.at("mesh").at("status").as_string(), "match");
+
+    // Corrupt the relocated mesh; relative resolution still detects modified.
+    { std::ofstream f(root_b / "work" / "mesh.msh"); f << "mesh-v2\n"; }
+    auto d2 = cli::drift_check(result, moved_run);
+    EXPECT_TRUE(d2.at("drift_detected").as_bool());
+    EXPECT_EQ(d2.at("mesh").at("status").as_string(), "modified");
+    fs::remove_all(base);
+}
+
 TEST(DriftTest, DetectsChangedJobMeshAndSchema) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("drift");
@@ -4826,6 +4870,89 @@ TEST(LoaderHardeningTest, OversizedAndMalformedInputsFailClosed) {
         }
         EXPECT_TRUE(threw) << content;
     }
+    fs::remove_all(dir);
+}
+
+TEST(StatusAndDiagnosticsTest, RunWritesStatusProgressAndPhaseTimings) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("status_diag");
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    set_dimension(2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    int load_node = -1;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 && std::abs(m.nodes[i].y - 0.25) < 1e-12) load_node = i;
+    }
+    ASSERT_GE(load_node, 0);
+    auto write_job = [&](const std::string& name, bool short_timeout) {
+        std::ofstream f(fs::path(dir) / name);
+        f << "{\"schema_version\":1,\"name\":\"diag\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cholesky\",\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":[" << load_node
+          << "],\"components\":[0,-100]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    };
+    write_job("job.json", false);
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run_ok";
+    ov.overwrite = true;
+    std::ostringstream out, err;
+    {
+        std::streambuf* old_out = std::cout.rdbuf(out.rdbuf());
+        std::streambuf* old_err = std::cerr.rdbuf(err.rdbuf());
+        int rc = cli::run_job_command((fs::path(dir) / "job.json").string(), ov, false);
+        std::cout.rdbuf(old_out);
+        std::cerr.rdbuf(old_err);
+        ASSERT_EQ(rc, 0) << out.str() << err.str();
+    }
+    json::Value r = json::Value::parse(out.str());
+    EXPECT_TRUE(r.at("solver").contains("assembly_time_ms"));
+    EXPECT_TRUE(r.at("solver").contains("csr_time_ms"));
+    EXPECT_TRUE(r.at("solver").contains("setup_time_ms"));
+    EXPECT_TRUE(r.at("solver").contains("solve_only_time_ms"));
+    EXPECT_TRUE(r.at("solver").contains("postprocess_time_ms"));
+    EXPECT_GE(r.at("solver").at("assembly_time_ms").as_double(), 0.0);
+    EXPECT_TRUE(r.at("resources").contains("peak_rss_mb"));
+    std::string ev = err.str();
+    EXPECT_NE(ev.find("\"event\":\"run_started\""), std::string::npos);
+    EXPECT_NE(ev.find("\"event\":\"phase\""), std::string::npos);
+    EXPECT_NE(ev.find("\"event\":\"run_finished\""), std::string::npos);
+
+    fs::path sidecar = fs::path((fs::path(dir) / "run_ok").string() + ".status.json");
+    EXPECT_TRUE(fs::exists(sidecar));
+    EXPECT_TRUE(fs::exists(fs::path(dir) / "run_ok" / "status.json"));
+    json::Value side = json::Value::parse_file(sidecar.string());
+    EXPECT_EQ(side.at("status").as_string(), "ok");
+    EXPECT_EQ(side.at("phase").as_string(), "done");
+    EXPECT_EQ(side.at("verdict").as_string(), "verified");
+    EXPECT_GT(side.at("sequence").as_int(), 0);
+    std::ostringstream sout;
+    {
+        std::streambuf* old_out = std::cout.rdbuf(sout.rdbuf());
+        int rc = cli::status_command((fs::path(dir) / "run_ok").string(), false);
+        std::cout.rdbuf(old_out);
+        ASSERT_EQ(rc, 0);
+    }
+    EXPECT_EQ(json::Value::parse(sout.str()).at("status").as_string(), "ok");
+
+    // Immediate timeout maps to cancellation reason in the minimal result.
+    cli::CliOverrides tov;
+    tov.has_out = true;
+    tov.out_dir = fs::path(dir) / "run_timeout";
+    tov.overwrite = true;
+    tov.timeout_s = 1e-9;
+    auto [trc, tout] = run_cli_job_capture((fs::path(dir) / "job.json").string(), tov);
+    EXPECT_EQ(trc, 5) << tout;
+    json::Value tres = json::Value::parse_file((fs::path(dir) / "run_timeout" / "result.json").string());
+    EXPECT_EQ(tres.at("cancel_reason").as_string(), "timeout");
+    json::Value tside = json::Value::parse_file(
+        fs::path((fs::path(dir) / "run_timeout").string() + ".status.json").string());
+    EXPECT_EQ(tside.at("status").as_string(), "error");
     fs::remove_all(dir);
 }
 

@@ -34,7 +34,10 @@ repository: https://github.com/ajeet-krish/FEA-studies
   result and run summaries and a generated MCP stdio wrapper expose the same
   contract to people, scripts and agents.
 - No external plotting runtime. Plots and reports are rendered by the C++ binary
-  with a built-in rasteriser and PNG writer.
+  with a built-in rasteriser and PNG writer; zlib compression is used when
+  available at build time with a std-only stored fallback.
+- Progress and status. `run` emits deterministic progress JSONL on stderr and
+  writes atomic status sidecars and `status.json`; `crucible status` reads them.
 
 ## Analyses and element support
 
@@ -152,7 +155,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               124 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               126 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference

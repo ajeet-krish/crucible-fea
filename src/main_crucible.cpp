@@ -442,12 +442,6 @@ int dispatch(int argc, char* argv[]) {
         return 0;
     }
     if (cmd == "bench") return run_bench(argc, argv);
-    if (cmd == "status") {
-        job::fail(4, "not_supported", cmd,
-                  "command '" + cmd + "' is planned and not available yet",
-                  "use capabilities or progress/status files for available checks");
-    }
-
     ParsedFlags pf = parse_cli_flags(argc, argv, 2);
 
     if (cmd == "version") {
@@ -500,6 +494,11 @@ int dispatch(int argc, char* argv[]) {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "run", "report requires a run directory path");
         return cli::report_command(pf.positional, pf.pretty);
+    }
+    if (cmd == "status") {
+        if (pf.positional.empty())
+            job::fail(2, "usage_error", "run", "status requires a run directory or output_dir path");
+        return cli::status_command(pf.positional, pf.pretty);
     }
     if (cmd == "vv") {
         return cli::vv_command(pf.run_vv, pf.pretty);

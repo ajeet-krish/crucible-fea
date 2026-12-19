@@ -9,10 +9,14 @@
 #include <string>
 #include <vector>
 
+#ifdef CRUCIBLE_HAS_ZLIB
+#include <zlib.h>
+#endif
+
 // ==========================================================================
 // PNG PLOT PRIMITIVES -- std-only canvas, rasteriser, colormaps, 5x7 font
-// PNG uses zlib stored blocks so no external graphics or compression runtime
-// is required.
+// PNG uses zlib compression when available at build time, with a stored-block
+// fallback so no compression runtime is mandatory.
 // ==========================================================================
 
 namespace png {
@@ -270,29 +274,45 @@ inline void write_png(const std::string& path, const Canvas& canvas) {
         raw.insert(raw.end(), row, row + static_cast<size_t>(canvas.w) * 3);
     }
 
+    auto stored_zlib = [&]() {
+        std::vector<uint8_t> z;
+        z.push_back(0x78);
+        z.push_back(0x01);
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            size_t len = std::min<size_t>(65535, raw.size() - pos);
+            bool final = (pos + len == raw.size());
+            z.push_back(final ? 0x01 : 0x00);
+            z.push_back(static_cast<uint8_t>(len & 0xFF));
+            z.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+            uint16_t nlen = static_cast<uint16_t>(~len & 0xFFFF);
+            z.push_back(static_cast<uint8_t>(nlen & 0xFF));
+            z.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
+            z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos),
+                     raw.begin() + static_cast<std::ptrdiff_t>(pos + len));
+            pos += len;
+        }
+        uint32_t a = 1, b = 0;
+        for (uint8_t byte : raw) {
+            a = (a + byte) % 65521u;
+            b = (b + a) % 65521u;
+        }
+        append_u32_be(z, (b << 16) | a);
+        return z;
+    };
     std::vector<uint8_t> z;
-    z.push_back(0x78);
-    z.push_back(0x01);
-    size_t pos = 0;
-    while (pos < raw.size()) {
-        size_t len = std::min<size_t>(65535, raw.size() - pos);
-        bool final = (pos + len == raw.size());
-        z.push_back(final ? 0x01 : 0x00);
-        z.push_back(static_cast<uint8_t>(len & 0xFF));
-        z.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
-        uint16_t nlen = static_cast<uint16_t>(~len & 0xFFFF);
-        z.push_back(static_cast<uint8_t>(nlen & 0xFF));
-        z.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
-        z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos),
-                 raw.begin() + static_cast<std::ptrdiff_t>(pos + len));
-        pos += len;
+#ifdef CRUCIBLE_HAS_ZLIB
+    {
+        uLongf bound = compressBound(static_cast<uLong>(raw.size()));
+        z.resize(static_cast<size_t>(bound));
+        int zrc = compress2(z.data(), &bound, raw.data(),
+                            static_cast<uLong>(raw.size()), Z_DEFAULT_COMPRESSION);
+        if (zrc == Z_OK) z.resize(static_cast<size_t>(bound));
+        else z = stored_zlib();
     }
-    uint32_t a = 1, b = 0;
-    for (uint8_t byte : raw) {
-        a = (a + byte) % 65521u;
-        b = (b + a) % 65521u;
-    }
-    append_u32_be(z, (b << 16) | a);
+#else
+    z = stored_zlib();
+#endif
 
     std::vector<uint8_t> file = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     std::vector<uint8_t> ihdr;

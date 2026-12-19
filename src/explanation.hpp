@@ -98,6 +98,10 @@ inline json::Value build_reproducibility(const job::Job& j, const Mesh& m,
     o.set("job_sha256", json::Value::string(sha_prefixed(jok ? jh : "unreadable")));
     o.set("mesh_file", json::Value::string(j.mesh_path.string()));
     o.set("mesh_sha256", json::Value::string(sha_prefixed(mok ? mh : "unreadable")));
+    const std::string job_rel = j.path.lexically_relative(j.output_dir).generic_string();
+    const std::string mesh_rel = j.mesh_path.lexically_relative(j.output_dir).generic_string();
+    if (!job_rel.empty()) o.set("job_file_relative", json::Value::string(job_rel));
+    if (!mesh_rel.empty()) o.set("mesh_file_relative", json::Value::string(mesh_rel));
     o.set("fields_hash", json::Value::string(field_hash));
     json::Value mat = json::Value::object();
     mat.set("E", json::Value::number(j.material.E));

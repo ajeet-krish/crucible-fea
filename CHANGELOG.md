@@ -39,6 +39,16 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 - Gmsh loader caps declared node, element, entity and block counts and rejects
   truncated blocks; JSON file parsing caps input at 512 MB; malformed input
   tests added.
+- Progress and status: deterministic JSONL progress events on stderr, atomic
+  `<output_dir>.status.json` sidecar, final `status.json` in the run directory
+  and `crucible status <run_dir or output_dir>`.
+- Static solver diagnostics expose assembly, CSR, setup, solve-only and
+  postprocess times; final peak RSS is refreshed after report rendering and
+  interrupted runs carry `cancel_reason`.
+- Drift provenance stores relative job and mesh paths and resolves them after
+  moving a run tree with its inputs; PNG plots compress with optional zlib
+  (stored fallback), reducing report HTML from about 20 MB to about 0.6 MB for
+  the lug example.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default

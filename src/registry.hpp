@@ -163,6 +163,8 @@ inline const std::vector<CommandCapability>& commands() {
          {"--pretty"}, false},
         {"report", "Render Markdown and self-contained HTML from result.json", {"run"},
          {"--pretty"}, true},
+        {"status", "Read pollable run status JSON for a run directory or output_dir", {"run"},
+         {"--pretty"}, false},
         {"vv", "List validated scope packs and benchmarks or run built-in V&V benchmarks", {},
          {"--run", "--pretty"}, false},
         {"batch", "Run multiple job processes under shared thread and memory budgets", {"manifest"}, {"--pretty"}, false},

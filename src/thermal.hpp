@@ -320,7 +320,9 @@ inline ThermalResult solve_thermal(
     int ndof = static_cast<int>(nodes.size());
 
     // Assemble thermal conductivity matrix
+    runtime::check_interrupt_now();
     auto K_coo = assemble_thermal(nodes, quad_elements, mat.k, thickness);
+    runtime::check_interrupt_now();
 
     // Build RHS vector (heat flux + heat generation)
     std::vector<double> f(ndof, 0.0);
@@ -412,6 +414,7 @@ inline ThermalResult solve_thermal(
     }
 
     // Solve
+    runtime::check_interrupt_now();
     std::vector<double> T;
     if (chosen == LinearSolverType::EIGEN_LDLT) {
         T = solve_eigen_ldlt(K_csr, f);
@@ -432,6 +435,7 @@ inline ThermalResult solve_thermal(
         result.cg_converged = true;
     }
 
+    runtime::check_interrupt_now();
     result.temperature = T;
     result.K_thermal = K_csr;
     result.f_thermal = f;

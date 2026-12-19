@@ -754,6 +754,7 @@ inline ModalResult modal_analysis(
     EigenLDLTFactor eigen_ldlt;
     CholeskySolver chol;
     preconditioners::SSOR M_prec;
+    runtime::check_interrupt_now();
     if (use_eigen) {
         eigen_ldlt.factor(K_ff);
     } else if (use_cholesky) {
@@ -792,10 +793,12 @@ inline ModalResult modal_analysis(
     bool converged = false;
 
     for (int iter = 0; iter < max_iterations; ++iter) {
+        runtime::check_interrupt_now();
         iterations = iter + 1;
         // 1. Solve K_ff * Y_j = M_ff * X_j
         std::vector<std::vector<double>> Y(q, std::vector<double>(nfree, 0.0));
         for (int j = 0; j < q; ++j) {
+            if ((j & 3) == 0) runtime::check_interrupt_now();
             auto rhs = M_ff * X[j];
             if (use_eigen) {
                 Y[j] = eigen_ldlt.solve(rhs);

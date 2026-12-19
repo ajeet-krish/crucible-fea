@@ -346,6 +346,23 @@ outcome from `result.json` alone: `status`, `outcome`, `acceptance`, verdict,
 scope, check statuses, benchmark ids, `fields_hash` and SHA-256 hashes of key
 artifacts.
 
+## Progress and status
+
+`run` writes deterministic JSONL progress events to stderr (`run_started`,
+phase transitions and `run_finished`, with sequence, name, analysis, phase and
+outcome; no timestamps or PIDs). Live status is atomically updated at the
+sidecar `<output_dir>.status.json`; on completion the same final status is
+written as `<run_dir>/status.json` and listed in `outputs`. `crucible status
+<run_dir or output_dir>` prints the status JSON, preferring the published run
+status and falling back to the live sidecar. Static solver results now include
+`assembly_time_ms`, `csr_time_ms`, `setup_time_ms`, `solve_only_time_ms` and
+`postprocess_time_ms`; `resources.peak_rss_mb` is refreshed after report
+rendering; cancelled or timed-out runs carry `cancel_reason` in the failed
+result. Drift provenance also stores `job_file_relative` and
+`mesh_file_relative`, so moving a run tree with its inputs together resolves
+provenance without false drift. PNG plots use optional zlib compression when
+available at build time, with a std-only stored-block fallback.
+
 `crucible vv` lists validated scope packs and benchmark metadata;
 `crucible vv --run` runs the built-in code-verification benchmarks (patch
 test, linear thermal gradient, slender cantilever modal frequency, reaction
@@ -397,9 +414,10 @@ change, monotonic and oscillatory flags, level results and criteria margins.
 - 2D thermal is Q4 only; 3D thermal is T10 only; modal is Q4/T4/T10 only.
 - Unsupported Gmsh element types are reported and fail validation.
 - `pressure`/`traction` need triangular boundary faces from T4/T10 meshes.
-- Progress status, artifact archive packaging and additional unit systems are
-  planned P1.
+- Artifact archive packaging and additional unit systems are planned P1.
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
   remain internal source notes and are not installed as public headers; the
   active convergence calculation lives in `src/convergence_analysis.hpp`.
+- Progress events are phase-level; direct factorization runs without internal
+  interrupt callbacks and is checked between phases.
 - No GPU compute, no WASM, no in-process concurrent solves.

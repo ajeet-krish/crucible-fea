@@ -87,6 +87,7 @@ inline Thermal3DResult solve_thermal_3d(
 
     // 1. Volume assembly for T10 elements
     for (int e = 0; e < m.num_tet10s(); ++e) {
+        if ((e & 255) == 0) runtime::check_interrupt_now();
         const auto& elem = m.tet10_elements[e];
         std::array<Node, 10> elem_nodes;
         for (int i = 0; i < 10; ++i) elem_nodes[i] = m.nodes[elem[i]];
@@ -187,6 +188,7 @@ inline Thermal3DResult solve_thermal_3d(
     }
 
     auto solve_linear_system = [&](const CSRMatrix& A_csr, const std::vector<double>& rhs, int& cg_iters, bool& ok) {
+        runtime::check_interrupt_now();
         if (chosen == LinearSolverType::EIGEN_LDLT) {
             ok = true;
             return solve_eigen_ldlt(A_csr, rhs);
@@ -278,6 +280,7 @@ inline Thermal3DResult solve_thermal_3d(
         }
 
         for (int iter = 0; iter < config.rad_max_iter; ++iter) {
+            runtime::check_interrupt_now();
             result.newton_iterations = iter + 1;
             std::vector<double> R = K_lin * T;
             for (int i = 0; i < n; ++i) R[i] -= f[i];

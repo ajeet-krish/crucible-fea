@@ -59,7 +59,9 @@ is `unknown` and descriptive. `crucible vv` lists validated scope packs and
 benchmarks; `crucible vv --run` runs built-in V&V benchmarks. `crucible
 convergence <manifest.json>` runs a GCI study over at least three job levels
 and returns pass, fail or unknown. Each run writes `vv_manifest.json` with pack
-scope, check statuses and artifact hashes.
+scope, check statuses and artifact hashes. `run` emits progress JSONL on
+stderr and writes status sidecars; `crucible status <run_dir or output_dir>`
+reads current or final status.
 
 ## Boundary conditions
 
