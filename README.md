@@ -52,7 +52,9 @@ repository: https://github.com/ajeet-krish/FEA-studies
   memory is estimated with `plan` before solving.
 - Meshes: Gmsh ASCII v4.x `.msh` and mesh `.json`. Unsupported or skipped
   elements are reported and fail validation for stable analyses.
-- Units: SI only in v1. Non-SI declared unit conversion is planned.
+- Units: SI is canonical and default. Static and modal jobs may declare
+  `mm-t-s` (mm, tonne, s, N, MPa, t/mm3); inputs are converted to SI and both
+  original and converted values are recorded in provenance. Thermal requires SI.
 
 The capability registry is the authoritative list. Run `crucible capabilities`.
 
@@ -150,7 +152,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               119 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               120 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference
@@ -173,10 +175,11 @@ plot metadata and PNG validity, MCP tool generation and structured errors.
 
 ## Roadmap and limitations
 
-Declared units, progress events and status file, convergence study command
-with full GCI workflow and artifact archive packaging remain planned P1.
-Acceptance criteria, `check`, validated scope packs, `vv_manifest.json` and
-built-in V&V benchmarks are available. Further planned families include
+Progress events and status file, convergence study command with full GCI
+workflow and artifact archive packaging remain planned P1. Acceptance
+criteria, `check`, validated scope packs, `vv_manifest.json`, declared
+`mm-t-s` static and modal units and built-in V&V benchmarks are available.
+Further planned families include
 transient dynamics, nonlinear, contact, buckling, plasticity, adaptive
 refinement, thermoelastic coupling and project applications.
 

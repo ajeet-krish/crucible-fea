@@ -109,6 +109,23 @@ inline json::Value build_reproducibility(const job::Job& j, const Mesh& m,
     mat.set("cp", json::Value::number(j.material.cp));
     mat.set("sha256", json::Value::string(hashutil::sha256_string(mat.dump(false))));
     o.set("material", std::move(mat));
+    o.set("unit_system", json::Value::string(j.units_declared));
+    o.set("unit_conversion_to_si", [&] {
+        json::Value u = json::Value::object();
+        u.set("length", json::Value::number(j.unit_length_scale));
+        u.set("force", json::Value::number(j.unit_force_scale));
+        u.set("stress", json::Value::number(j.unit_stress_scale));
+        u.set("density", json::Value::number(j.unit_density_scale));
+        return u;
+    }());
+    if (j.non_si_units()) {
+        json::Value om = json::Value::object();
+        om.set("E", json::Value::number(j.original_material.E));
+        om.set("nu", json::Value::number(j.original_material.nu));
+        om.set("rho", json::Value::number(j.original_material.rho));
+        om.set("thickness", json::Value::number(j.original_material.t));
+        o.set("original_material", std::move(om));
+    }
     o.set("material_library_version", json::Value::string("none (inline job material)"));
     o.set("vv_pack", json::Value::string(bundle.vv_pack));
     o.set("cli_version", json::Value::string(registry::CLI_VERSION));
@@ -200,17 +217,39 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
         x.set("cp_J_kgK", json::Value::number(mat.cp));
         return x;
     };
+    auto mat_raw_json = [&](const Material& mat) {
+        json::Value x = json::Value::object();
+        x.set("E", json::Value::number(mat.E));
+        x.set("nu", json::Value::number(mat.nu));
+        x.set("rho", json::Value::number(mat.rho));
+        x.set("thickness", json::Value::number(mat.t));
+        x.set("alpha", json::Value::number(mat.alpha));
+        x.set("k", json::Value::number(mat.k));
+        x.set("cp", json::Value::number(mat.cp));
+        return x;
+    };
     json::Value mat_in = json::Value::object();
     mat_in.set("source", json::Value::string("inline in job file '" + j.path.string() + "'"));
-    mat_in.set("original_units", json::Value::string("SI (as declared)"));
+    mat_in.set("original_units", json::Value::string(j.units_declared));
     mat_in.set("si_values", mat_json(j.material));
-    mat_in.set("original_values", mat_json(j.material));
-    mat_in.set("conversion", json::Value::string("none; schema v1 requires SI inputs"));
+    mat_in.set("original_values", mat_raw_json(j.non_si_units() ? j.original_material : j.material));
+    mat_in.set("conversion", json::Value::string(
+        j.non_si_units()
+            ? "converted from mm-t-s to SI: length x1e-3, stress x1e6, density x1e12, force N unchanged"
+            : "none; SI inputs"));
     inputs.set("material", std::move(mat_in));
     if (!j.volume_materials.empty()) {
         json::Value vm = json::Value::object();
-        for (const auto& kv : j.volume_materials) vm.set(kv.first, mat_json(kv.second));
+        json::Value vmo = json::Value::object();
+        for (size_t k = 0; k < j.volume_materials.size(); ++k) {
+            const auto& kv = j.volume_materials[k];
+            vm.set(kv.first, mat_json(kv.second));
+            if (j.non_si_units() && k < j.original_volume_materials.size()) {
+                vmo.set(kv.first, mat_raw_json(j.original_volume_materials[k].second));
+            }
+        }
         inputs.set("volume_materials_si", std::move(vm));
+        if (j.non_si_units()) inputs.set("volume_materials_original", std::move(vmo));
     }
     json::Value bcs = json::Value::array();
     for (size_t i = 0; i < j.bcs.size(); ++i) {
@@ -231,6 +270,12 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
             b.set("components", std::move(ca));
         }
         if (bc.has_value) b.set("value", json::Value::number(bc.value));
+        if (bc.value_converted) b.set("original_value", json::Value::number(bc.original_value));
+        if (bc.components_converted) {
+            json::Value oca = json::Value::array();
+            for (double c : bc.original_components) oca.push(json::Value::number(c));
+            b.set("original_components", std::move(oca));
+        }
         if (bc.h > 0.0) b.set("h", json::Value::number(bc.h));
         if (bc.T_inf != 0.0) b.set("T_inf", json::Value::number(bc.T_inf));
         bcs.push(std::move(b));
@@ -242,16 +287,28 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
 
     // Units
     json::Value units = json::Value::object();
-    units.set("declared", json::Value::string("SI"));
-    units.set("original", json::Value::string("SI"));
-    units.set("conversion_applied", json::Value::boolean(false));
-    units.set("length", json::Value::string("m"));
+    const bool converted = j.non_si_units();
+    units.set("declared", json::Value::string(j.units_declared));
+    units.set("canonical", json::Value::string(j.unit_system));
+    units.set("conversion_applied", json::Value::boolean(converted));
+    units.set("length", json::Value::string(converted ? "mm" : "m"));
     units.set("force", json::Value::string("N"));
-    units.set("stress", json::Value::string("Pa"));
+    units.set("stress", json::Value::string(converted ? "MPa" : "Pa"));
+    units.set("density", json::Value::string(converted ? "t/mm3" : "kg/m3"));
     units.set("temperature", json::Value::string("K"));
+    json::Value factors = json::Value::object();
+    factors.set("length_to_m", json::Value::number(j.unit_length_scale));
+    factors.set("force_to_N", json::Value::number(j.unit_force_scale));
+    factors.set("stress_to_Pa", json::Value::number(j.unit_stress_scale));
+    factors.set("density_to_kg_m3", json::Value::number(j.unit_density_scale));
+    units.set("factors_to_si", std::move(factors));
     units.set("note", json::Value::string(
-        "Schema v1 requires SI inputs; original and SI values are identical. "
-        "Output keys encode units (for example _m, _pa, _k, _hz)."));
+        converted
+            ? "Inputs were declared in mm-t-s (mm, tonne, s, N, MPa, t/mm3) and converted to SI "
+              "for solving; original and converted values are recorded in inputs, provenance and "
+              "boundary conditions. Output keys encode SI units (_m, _pa, _k, _hz)."
+            : "Inputs are SI; original and SI values are identical. Output keys encode SI units "
+              "(_m, _pa, _k, _hz)."));
     ex.set("units", std::move(units));
 
     // Assumptions

@@ -10,7 +10,10 @@ Do not call solver drivers directly.
 
 ## Contract essentials
 
-- All inputs are SI. Reject millimetre values before running.
+- Inputs default to SI. Static and modal jobs may declare
+  `"units": "mm-t-s"` (mm, tonne, s, N, MPa, t/mm3) with explicit `E`, `nu`,
+  `rho` and `thickness`; outputs remain SI. Thermal requires SI. Unknown,
+  mixed or incomplete unit declarations are rejected.
 - Workflow: `capabilities` -> `inspect <mesh>` -> write `job.json` ->
   `validate` -> `plan` -> `run <job> --summary` -> optional
   `result <run_dir> --summary` -> `report <run_dir>`. `run --summary` prints a

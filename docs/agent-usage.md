@@ -10,20 +10,24 @@ the run directory. `--pretty` is for humans and costs more tokens.
 
 ## Contract at a glance (schema v1)
 
-- Capability registry: `crucible capabilities` returns commands, analyses with
-  maturity (`stable`, `experimental`, `planned`), supported checks, plots,
-  metrics, explanation sections, profiles, exit codes, error codes, verdict
-  vocabulary and MCP tool schemas.
-- Units: SI only in v1. m, kg, s, N, Pa, K, W/m2K. Non-SI conversion is planned.
+- Capability registry: `crucible capabilities` returns a compact registry by
+  default (commands, stable analyses, planned ids, profiles, exits, error
+  codes, verdicts, V&V packs). Add `--all` for the full registry including
+  planned analyses and MCP tool schemas, or `--section <name>` for one section.
+- Units: SI is the default and canonical unit system (m, kg, s, N, Pa, K,
+  W/m2K). Static and modal jobs may declare `"units": "mm-t-s"` (mm, tonne, s,
+  N, MPa, t/mm3); inputs are converted to SI for solving and original plus
+  converted values are recorded in inputs, boundary conditions, explanation
+  and reproducibility. Thermal requires SI. Unknown, mixed or incomplete
+  unit declarations fail validation.
 - Mesh inputs: Gmsh ASCII v4.x `.msh` (T3 in 2D, T4, H8, T10) and mesh `.json`
   (2D quads/quad8/tris, hex, tets). Any unsupported or skipped element fails
   validation for stable analyses (no silent skipping).
 - Analyses callable in v1: `static`, `modal`, `thermal` (all stable).
   Dynamics, nonlinear, contact, buckling, plasticity, adaptive refinement,
-  thermoelastic, step convergence, acceptance criteria, progress events,
-  declared units, CAD meshing, material library, sweeps/optimization and
-  fatigue/creep/composites are declared as `planned` and rejected with a
-  `not_supported` error until promoted.
+  thermoelastic, step convergence, progress events, CAD meshing, material
+  library, sweeps/optimization and fatigue/creep/composites are declared as
+  `planned` and rejected with a `not_supported` error until promoted.
 - Output: `runs/<name>/` next to the job file by default, or `output_dir`.
   Writes are staged in a hidden sibling directory and renamed atomically.
   Existing directories are never replaced unless `overwrite` is true or
@@ -295,12 +299,28 @@ drift object, without loading plots or explanation text. `crucible run
 --summary` returns the same evidence summary plus `output_dir` and `outputs`
 artifacts; the full manifest remains in `result.json`.
 
-`result.json` keys for engineering values carry units in their names:
-`max_displacement_m`, `max_von_mises_pa`, `min_temperature_k`,
-`max_temperature_k`, `frequencies_hz`. `results.extremes` records the node or
-element id and model coordinates of each extreme value. Field files listed in
+`result.json` keys for engineering values always carry SI units in their
+names: `max_displacement_m`, `max_von_mises_pa`, `min_temperature_k`,
+`max_temperature_k`, `frequencies_hz`. Results are always reported in SI even
+when the job declared `mm-t-s`. `results.extremes` records the node or element
+id and model coordinates (SI) of each extreme value. Field files listed in
 `outputs` and plots in `plots.generated` are relative to the run directory.
 `logs/solver.log` holds solver console output.
+
+## Declared units
+
+`units` may be `SI` (default) or `mm-t-s` for static and modal analyses.
+`mm-t-s` uses mm for mesh coordinates, displacements and thickness; tonne for
+mass so density is t/mm3; seconds for time; N for force; MPa for E, pressure
+and traction. Conversion to SI uses length 0.001 m, force 1 N, stress 1e6 Pa
+and density 1e12 kg/m3; forces are numerically unchanged. For `mm-t-s`,
+`material` must explicitly contain `E`, `nu`, `rho` and `thickness` so no SI
+default can be silently mixed; volume material overrides follow the same rule.
+Thermal analysis requires SI and rejects `mm-t-s`. `inspect <mesh>` reports
+coordinates as stored in the mesh file; conversion to SI happens for jobs that
+declare `mm-t-s`. Provenance records the declared system, factors, original
+material values, original converted boundary values and converted SI material
+values.
 
 ## Acceptance criteria and check
 
@@ -334,12 +354,12 @@ test, linear thermal gradient, slender cantilever modal frequency) and returns
 
 ## Current limits
 
-- Units are assumed SI; declared non-SI units and conversion are planned P1.
+- Static and modal accept SI or mm-t-s; thermal accepts SI only.
 - 2D thermal is Q4 only; 3D thermal is T10 only; modal is Q4/T4/T10 only.
 - Unsupported Gmsh element types are reported and fail validation.
 - `pressure`/`traction` need triangular boundary faces from T4/T10 meshes.
 - Progress status, convergence study command with full GCI workflow, artifact
-  archive packaging and non-SI units are planned P1.
+  archive packaging and additional unit systems are planned P1.
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
   remain internal source notes and are not installed as public headers.
 - No GPU compute, no WASM, no in-process concurrent solves.

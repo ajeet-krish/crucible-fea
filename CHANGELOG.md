@@ -56,6 +56,13 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   patch, modal and thermal code-verification benchmarks.
 - `run --summary` and `result --summary` include compact acceptance outcome.
 
+### Added
+- Declared `units: "mm-t-s"` for static and modal analyses with explicit
+  mm, tonne, s, N, MPa and t/mm3 conversion to SI; original and converted
+  material and boundary values are recorded in explanation and provenance.
+  Thermal requires SI; unknown, mixed or incomplete unit declarations fail
+  validation.
+
 ### Changed
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
   are no longer installed as public headers.

@@ -31,8 +31,12 @@
       "description": "Path relative to the job file directory, or absolute. .msh is Gmsh ASCII v4.x; .json is a 2D quad mesh."
     },
     "units": {
-      "const": "SI",
-      "description": "All inputs must be SI: m, kg, s, N, Pa, K, W/m2K."
+      "enum": [
+        "SI",
+        "mm-t-s"
+      ],
+      "default": "SI",
+      "description": "Declared input unit system. SI: m, kg, s, N, Pa, K, W/m2K. mm-t-s (static and modal only): mm, tonne, s, N, MPa, t/mm3; converted to SI with originals recorded in provenance. Thermal requires SI."
     },
     "analysis": {
       "enum": [
@@ -256,7 +260,7 @@
         "E": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "Young's modulus, Pa. Required for static and modal."
+          "description": "Young's modulus: Pa in SI, MPa in mm-t-s. Required for static and modal; mm-t-s requires E, nu, rho and thickness explicitly."
         },
         "nu": {
           "type": "number",
@@ -267,12 +271,12 @@
         "rho": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "Density, kg/m3."
+          "description": "Density: kg/m3 in SI, t/mm3 in mm-t-s."
         },
         "thickness": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "Thickness in m for 2D and required placeholder for thermal."
+          "description": "Thickness: m in SI, mm in mm-t-s; required explicit field for mm-t-s."
         },
         "alpha": {
           "type": "number",

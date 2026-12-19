@@ -4481,6 +4481,134 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
+TEST(UnitsTest, MmTSMatchesSiAndRecordsOriginalValues) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("units");
+    // Equivalent SI and mm-t-s static jobs.
+    auto make_static_job = [&](const std::string& mesh_name, const std::string& job_name,
+                               const std::string& units, double E, double rho, double thickness,
+                               double right_x, double top_y) {
+        {
+            auto m = (units == "SI")
+                         ? mesh::generate_structured_quad(1.0, 0.25, 8, 2)
+                         : mesh::generate_structured_quad(1000.0, 250.0, 8, 2);
+            set_dimension(2);
+            postprocess::write_mesh_json((fs::path(dir) / mesh_name).string(), m);
+        }
+        std::vector<int> fixed;
+        int load_node = -1;
+        auto m = (units == "SI")
+                     ? mesh::generate_structured_quad(1.0, 0.25, 8, 2)
+                     : mesh::generate_structured_quad(1000.0, 250.0, 8, 2);
+        for (int i = 0; i < m.num_nodes(); ++i) {
+            if (std::abs(m.nodes[i].x) < 1e-9) fixed.push_back(i);
+            if (std::abs(m.nodes[i].x - right_x) < 1e-9 &&
+                std::abs(m.nodes[i].y - top_y) < 1e-9) load_node = i;
+        }
+        std::ofstream f(fs::path(dir) / job_name);
+        f << "{\"schema_version\":1,\"name\":\"unit_case\",\"mesh\":\"" << mesh_name
+          << "\",\"units\":\"" << units << "\",\"analysis\":\"static\","
+          << "\"material\":{\"E\":" << E
+          << ",\"nu\":0.3,\"rho\":" << rho << ",\"thickness\":" << thickness << "},"
+          << "\"solver\":\"cholesky\",\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":["
+          << load_node << "],\"components\":[0,-100]}],"
+          << "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    };
+    make_static_job("si_mesh.json", "si.json", "SI", 2.0e11, 7800.0, 0.01, 1.0, 0.25);
+    make_static_job("mm_mesh.json", "mm.json", "mm-t-s", 200000.0, 7.8e-9, 10.0, 1000.0, 250.0);
+
+    cli::CliOverrides ov_si;
+    ov_si.has_out = true;
+    ov_si.out_dir = fs::path(dir) / "run_si";
+    ov_si.overwrite = true;
+    auto [rc_si, out_si] = run_cli_job_capture((fs::path(dir) / "si.json").string(), ov_si);
+    ASSERT_EQ(rc_si, 0) << out_si;
+    json::Value si = json::Value::parse(out_si);
+
+    cli::CliOverrides ov_mm;
+    ov_mm.has_out = true;
+    ov_mm.out_dir = fs::path(dir) / "run_mm";
+    ov_mm.overwrite = true;
+    auto [rc_mm, out_mm] = run_cli_job_capture((fs::path(dir) / "mm.json").string(), ov_mm);
+    ASSERT_EQ(rc_mm, 0) << out_mm;
+    json::Value mm = json::Value::parse(out_mm);
+
+    EXPECT_EQ(mm.at("verdict").as_string(), "verified");
+    EXPECT_NEAR(mm.at("results").at("max_displacement_m").as_double(),
+                si.at("results").at("max_displacement_m").as_double(), 1e-12);
+    EXPECT_NEAR(mm.at("results").at("max_von_mises_pa").as_double(),
+                si.at("results").at("max_von_mises_pa").as_double(), 1e-5);
+    EXPECT_EQ(mm.at("fields_hash").as_string(), si.at("fields_hash").as_string());
+    EXPECT_EQ(mm.at("explanation").at("units").at("declared").as_string(), "mm-t-s");
+    EXPECT_TRUE(mm.at("explanation").at("units").at("conversion_applied").as_bool());
+    EXPECT_DOUBLE_EQ(mm.at("explanation").at("inputs").at("material").at("original_values").at("E").as_double(), 200000.0);
+    EXPECT_DOUBLE_EQ(mm.at("explanation").at("inputs").at("material").at("si_values").at("E_Pa").as_double(), 2.0e11);
+    EXPECT_EQ(mm.at("reproducibility").at("unit_system").as_string(), "mm-t-s");
+    EXPECT_DOUBLE_EQ(mm.at("reproducibility").at("unit_conversion_to_si").at("stress").as_double(), 1.0e6);
+    EXPECT_DOUBLE_EQ(mm.at("reproducibility").at("original_material").at("E").as_double(), 200000.0);
+    EXPECT_NEAR(mm.at("mesh").at("bounding_box").at("max").items()[0].as_double(), 1.0, 1e-12);
+
+    // Boundary conversion audit (constraint displacement mm and pressure MPa).
+    {
+        std::ofstream f(fs::path(dir) / "bc_units.json");
+        f << "{\"schema_version\":1,\"name\":\"bc_units\",\"mesh\":\"mm_mesh.json\","
+             "\"units\":\"mm-t-s\",\"analysis\":\"static\","
+             "\"material\":{\"E\":200000,\"nu\":0.3,\"rho\":7.8e-9,\"thickness\":10},"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":[0],\"value\":2},"
+             "{\"type\":\"traction\",\"set\":\"face\",\"components\":[10,0,0]}],\"vtk\":false}";
+    }
+    auto bj = job::load_job((fs::path(dir) / "bc_units.json").string());
+    ASSERT_EQ(bj.bcs.size(), 2u);
+    EXPECT_NEAR(bj.bcs[0].value, 0.002, 1e-15);
+    EXPECT_DOUBLE_EQ(bj.bcs[0].original_value, 2.0);
+    EXPECT_TRUE(bj.bcs[0].value_converted);
+    ASSERT_EQ(bj.bcs[1].components.size(), 3u);
+    EXPECT_NEAR(bj.bcs[1].components[0], 10.0e6, 1e-6);
+    EXPECT_DOUBLE_EQ(bj.bcs[1].original_components[0], 10.0);
+    EXPECT_TRUE(bj.bcs[1].components_converted);
+
+    // Thermal non-SI rejected, unknown systems rejected, missing mm-t-s fields rejected.
+    auto write_job = [&](const std::string& name, const std::string& content) {
+        std::ofstream f(fs::path(dir) / name);
+        f << content;
+    };
+    write_job("thermal_units.json",
+              "{\"schema_version\":1,\"name\":\"t\",\"mesh\":\"mm_mesh.json\","
+              "\"units\":\"mm-t-s\",\"analysis\":\"thermal\","
+              "\"material\":{\"k\":45,\"thickness\":10},\"boundary_conditions\":[]}");
+    try {
+        (void)job::load_job((fs::path(dir) / "thermal_units.json").string());
+        FAIL() << "thermal mm-t-s must reject";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 4);
+        EXPECT_EQ(e.failure.field, "job.units");
+    }
+    write_job("unknown_units.json",
+              "{\"schema_version\":1,\"name\":\"t\",\"mesh\":\"mm_mesh.json\","
+              "\"units\":\"mm-kg-s\",\"analysis\":\"static\","
+              "\"material\":{\"E\":1,\"nu\":0.3},\"boundary_conditions\":[]}");
+    try {
+        (void)job::load_job((fs::path(dir) / "unknown_units.json").string());
+        FAIL() << "unknown units must reject";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 3);
+        EXPECT_EQ(e.failure.field, "job.units");
+    }
+    write_job("missing_fields.json",
+              "{\"schema_version\":1,\"name\":\"t\",\"mesh\":\"mm_mesh.json\","
+              "\"units\":\"mm-t-s\",\"analysis\":\"static\","
+              "\"material\":{\"E\":200000,\"nu\":0.3},\"boundary_conditions\":[]}");
+    try {
+        (void)job::load_job((fs::path(dir) / "missing_fields.json").string());
+        FAIL() << "missing mm-t-s rho/thickness must reject";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 3);
+        EXPECT_NE(e.failure.field.find("job.material."), std::string::npos);
+    }
+    fs::remove_all(dir);
+}
+
 // ==========================================================================
 // MAIN
 // ==========================================================================

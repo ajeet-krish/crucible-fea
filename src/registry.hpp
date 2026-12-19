@@ -133,8 +133,6 @@ inline const std::vector<AnalysisCapability>& analyses() {
          {}, {}, {}, {}, "planned P1 capability"},
         {"progress_events", "Progress events and pollable status file", "planned", false, false, "",
          {}, {}, {}, {}, "planned P1 capability"},
-        {"declared_units", "Non-SI declared unit systems with conversion", "planned", false, false, "",
-         {}, {}, {}, {}, "planned P1 capability; SI only in v1"},
         {"cad_meshing", "Solver-orchestrated Gmsh meshing from STEP", "planned", false, false, "",
          {}, {}, {}, {}, "architecturally enabled, not implemented"},
         {"material_library", "Curated material library with provenance", "planned", false, false, "",
@@ -339,7 +337,9 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
     mesh_formats.set(".json", json::Value::string("2D quad mesh JSON (nodes, elements, quad_elements)"));
     out.set("mesh_formats", std::move(mesh_formats));
     out.set("units", json::Value::string("SI"));
-    out.set("declared_units", json::Value::string("planned P1; SI only in v1"));
+    out.set("declared_units", json::Value::string(
+        "SI, mm-t-s (static and modal; mm, tonne, s, N, MPa, t/mm3 with SI conversion audit trail); "
+        "thermal requires SI"));
 
     json::Value exits = json::Value::object();
     exits.set("0", json::Value::string("ok"));

@@ -212,6 +212,10 @@ struct BCSpec {
     double h = 0.0;
     double T_inf = 0.0;
     std::string field;
+    bool value_converted = false;
+    double original_value = 0.0;
+    bool components_converted = false;
+    std::vector<double> original_components;
 };
 
 struct Job {
@@ -259,6 +263,17 @@ struct Job {
     bool has_acceptance = false;
     std::string acceptance_source;
     std::vector<AcceptanceLimit> acceptance_limits;
+
+    std::string units_declared = "SI";   // as supplied in the job
+    std::string unit_system = "SI";      // canonical: SI or mm-t-s
+    double unit_length_scale = 1.0;      // user unit to m
+    double unit_force_scale = 1.0;       // user unit to N
+    double unit_stress_scale = 1.0;      // user unit to Pa
+    double unit_density_scale = 1.0;     // user unit to kg/m3
+    Material original_material;
+    std::vector<std::pair<std::string, Material>> original_volume_materials;
+
+    bool non_si_units() const { return unit_system != "SI"; }
 };
 
 inline Material parse_material(const json::Value& obj, const std::string& field,
@@ -344,11 +359,24 @@ inline Job load_job(const std::string& job_path) {
     std::string units_l = units;
     std::transform(units_l.begin(), units_l.end(), units_l.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (units_l != "si") {
+    j.units_declared = units;
+    if (units_l == "si") {
+        j.unit_system = "SI";
+        j.unit_length_scale = 1.0;
+        j.unit_force_scale = 1.0;
+        j.unit_stress_scale = 1.0;
+        j.unit_density_scale = 1.0;
+    } else if (units_l == "mm-t-s") {
+        j.unit_system = "mm-t-s";
+        j.unit_length_scale = 1.0e-3;   // mm -> m
+        j.unit_force_scale = 1.0;       // N = t*mm/s^2 -> N numerically equal
+        j.unit_stress_scale = 1.0e6;    // MPa -> Pa
+        j.unit_density_scale = 1.0e12;  // t/mm3 -> kg/m3
+    } else {
         fail(3, "schema_error", "job.units",
              "unsupported units '" + units + "'",
-             "convert mesh, geometry and material values to SI units "
-             "(m, kg, s, N, Pa, K) and set \"units\": \"SI\"");
+             "use \"SI\" (m, kg, s, N, Pa, K) or \"mm-t-s\" "
+             "(mm, tonne, s, N, MPa, t/mm3; static and modal only)");
     }
 
     j.analysis = req_string(root, "analysis", "job");
@@ -365,6 +393,12 @@ inline Job load_job(const std::string& job_path) {
              cap->not_supported_reason.empty() ? "use a callable analysis from capabilities" :
                                                   cap->not_supported_reason);
     }
+    if (j.non_si_units() && j.analysis == "thermal") {
+        fail(4, "validation_error", "job.units",
+             "unit system '" + units + "' is not supported for thermal analysis",
+             "convert thermal geometry and properties to SI (m, kg, s, W, Pa, K) "
+             "and set \"units\": \"SI\"; mm-t-s supports static and modal only");
+    }
 
     const json::Value* mat = root.find("material");
     if (!mat) {
@@ -372,6 +406,19 @@ inline Job load_job(const std::string& job_path) {
              "provide at least E and nu for structural analyses, or k/thickness for thermal");
     }
     j.material = parse_material(*mat, "job.material", Material::steel());
+    j.original_material = j.material;
+    if (j.non_si_units()) {
+        for (const char* key : {"E", "nu", "rho", "thickness"}) {
+            if (!mat->contains(key)) {
+                fail(3, "schema_error", std::string("job.material.") + key,
+                     std::string("declared units '") + units + "' require explicit '" + key + "'",
+                     "supply E (MPa), nu, rho (t/mm3) and thickness (mm) explicitly so conversion is unambiguous");
+            }
+        }
+        j.material.E = j.original_material.E * j.unit_stress_scale;
+        j.material.rho = j.original_material.rho * j.unit_density_scale;
+        j.material.t = j.original_material.t * j.unit_length_scale;
+    }
     if (j.analysis == "static" || j.analysis == "modal") {
         if (!mat->contains("E") || !mat->contains("nu")) {
             fail(3, "schema_error", "job.material",
@@ -408,6 +455,19 @@ inline Job load_job(const std::string& job_path) {
                 fail(3, "schema_error", f, "material override requires 'E' and 'nu'");
             if (j.analysis == "thermal" && !mo.contains("k"))
                 fail(3, "schema_error", f, "thermal material override requires 'k'");
+            j.original_volume_materials.emplace_back(kv.first, m);
+            if (j.non_si_units()) {
+                for (const char* key : {"E", "nu", "rho", "thickness"}) {
+                    if (!mo.contains(key)) {
+                        fail(3, "schema_error", f + "." + key,
+                             std::string("declared units '") + units + "' require explicit '" + key + "'",
+                             "supply E (MPa), nu, rho (t/mm3) and thickness (mm) explicitly so conversion is unambiguous");
+                    }
+                }
+                m.E = m.E * j.unit_stress_scale;
+                m.rho = m.rho * j.unit_density_scale;
+                m.t = m.t * j.unit_length_scale;
+            }
             j.volume_materials.emplace_back(kv.first, m);
         }
     }
@@ -615,6 +675,23 @@ inline Job load_job(const std::string& job_path) {
                      "add \"T_inf\" to the boundary condition; 0 K is allowed only when stated explicitly");
             }
             spec.T_inf = opt_number(b, "T_inf", field, 0.0);
+            if (j.non_si_units()) {
+                if (spec.type == "constraint") {
+                    spec.original_value = spec.value;
+                    spec.value_converted = true;
+                    spec.value *= j.unit_length_scale;
+                } else if (spec.type == "pressure") {
+                    spec.original_value = spec.value;
+                    spec.value_converted = true;
+                    spec.value *= j.unit_stress_scale;
+                } else if (spec.type == "traction") {
+                    if (!spec.components.empty()) {
+                        spec.original_components = spec.components;
+                        spec.components_converted = true;
+                        for (double& c : spec.components) c *= j.unit_stress_scale;
+                    }
+                }
+            }
             j.bcs.push_back(std::move(spec));
         }
     }
@@ -632,16 +709,29 @@ inline Mesh load_mesh(const Job& j) {
              "mesh paths in job JSON are resolved relative to the job file directory");
     }
     try {
-        if (j.mesh_format == ".msh") return gmsh_io::load_msh(j.mesh_path.string());
-        if (j.mesh_format == ".json") return mesh::load_json(j.mesh_path.string());
+        Mesh m;
+        if (j.mesh_format == ".msh") m = gmsh_io::load_msh(j.mesh_path.string());
+        else if (j.mesh_format == ".json") m = mesh::load_json(j.mesh_path.string());
+        else {
+            fail(4, "validation_error", "job.mesh",
+                 "unsupported mesh format '" + j.mesh_format + "'",
+                 "supported extensions: .msh (Gmsh ASCII v4.x) and .json (2D quad mesh)");
+        }
+        if (j.unit_length_scale != 1.0) {
+            for (auto& n : m.nodes) {
+                n.x *= j.unit_length_scale;
+                n.y *= j.unit_length_scale;
+                n.z *= j.unit_length_scale;
+            }
+        }
+        return m;
+    } catch (const JobException&) {
+        throw;
     } catch (const std::exception& e) {
         fail(4, "mesh_error", "job.mesh",
              "failed to load mesh '" + j.mesh_path.string() + "': " + e.what(),
              "supported formats: Gmsh ASCII v4.1 .msh (T3, T4, H8, T10) and 2D quad .json");
     }
-    fail(4, "validation_error", "job.mesh",
-         "unsupported mesh format '" + j.mesh_format + "'",
-         "supported extensions: .msh (Gmsh ASCII v4.x) and .json (2D quad mesh)");
 }
 
 inline std::string element_summary(const Mesh& m) {
