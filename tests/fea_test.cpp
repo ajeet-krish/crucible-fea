@@ -4139,6 +4139,67 @@ TEST(SolverSelectionTest, PlanPreconditionerUsesSharedPolicy) {
     EXPECT_EQ(p.prec, preconditioners::PreconditionerType::IC0);
 }
 
+TEST(VerificationTest, ReactionBalanceAndStressSanityFailClosed) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("reaction");
+    job::Job j;
+    Mesh m;
+    fea::SolveResult res;
+    write_small_job_files(dir, j, m, res);
+    verify::ThresholdRequest tr;
+    auto good = verify::verify_static(j, m, res, res.solver_used, tr);
+    EXPECT_EQ(good.verdict, "verified");
+    bool has_reaction = false, has_stress = false;
+    for (const auto& c : good.checks) {
+        if (c.id == "reaction_balance") has_reaction = true;
+        if (c.id == "stress_sanity") has_stress = true;
+    }
+    EXPECT_TRUE(has_reaction);
+    EXPECT_TRUE(has_stress);
+
+    auto bad_reaction = res;
+    ASSERT_FALSE(bad_reaction.reactions.empty());
+    bad_reaction.reactions[0] += 1.0e6;
+    auto rb = verify::verify_static(j, m, bad_reaction, bad_reaction.solver_used, tr);
+    EXPECT_EQ(rb.verdict, "failed");
+    bool reaction_failed = false;
+    for (const auto& c : rb.checks) {
+        if (c.id == "reaction_balance" && c.status == "fail") reaction_failed = true;
+    }
+    EXPECT_TRUE(reaction_failed);
+
+    auto bad_stress = res;
+    ASSERT_FALSE(bad_stress.stresses.empty());
+    bad_stress.stresses[0].sigma_1 = -100.0;
+    bad_stress.stresses[0].sigma_2 = 100.0;
+    auto sb = verify::verify_static(j, m, bad_stress, bad_stress.solver_used, tr);
+    EXPECT_EQ(sb.verdict, "failed");
+    bool stress_failed = false;
+    for (const auto& c : sb.checks) {
+        if (c.id == "stress_sanity" && c.status == "fail") stress_failed = true;
+    }
+    EXPECT_TRUE(stress_failed);
+
+    // Penalty BC mode also recovers reactions from the original stiffness.
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.bc_mode = BCEnforcement::PENALTY;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    Mesh mp = m;
+    mp.neumann = {{static_cast<int>(mp.nodes.size()) - 1, 1, -100.0}};
+    auto pres = fea::solve(mp, cfg);
+    auto pb = verify::verify_static(j, mp, pres, pres.solver_used, tr);
+    bool penalty_reaction_pass = false;
+    for (const auto& c : pb.checks) {
+        if (c.id == "reaction_balance") penalty_reaction_pass = (c.status == "pass");
+    }
+    EXPECT_TRUE(penalty_reaction_pass);
+    fs::remove_all(dir);
+}
+
 TEST(ModalDiagnosticsTest, ReportsConvergenceAndChecksRigidModes) {
     // Constrained 2D beam converges and reports real iterations.
     auto m = mesh::generate_structured_quad(1.0, 0.2, 12, 2);
@@ -4411,7 +4472,7 @@ TEST(AcceptanceTest, PassFailUnknownAndCheckCommand) {
     for (const auto& o : rout.at("outputs").items()) if (o.as_string() == "vv_manifest.json") listed = true;
     EXPECT_TRUE(listed);
     json::Value manifest = json::Value::parse_file((fs::path(dir) / "run_pass" / "vv_manifest.json").string());
-    EXPECT_EQ(manifest.at("pack").as_string(), "vv-static-v1");
+    EXPECT_EQ(manifest.at("pack").as_string(), "vv-static-v2");
     EXPECT_FALSE(manifest.at("artifacts").items().empty());
     auto [crc, cout] = run_cli_check_capture((fs::path(dir) / "run_pass").string());
     EXPECT_EQ(crc, 0) << cout;
@@ -4469,15 +4530,15 @@ TEST(AcceptanceTest, PassFailUnknownAndCheckCommand) {
 
 TEST(VvTest, PacksAndBenchmarksPass) {
     json::Value packs = vv::packs_json();
-    EXPECT_TRUE(packs.contains("vv-static-v1"));
+    EXPECT_TRUE(packs.contains("vv-static-v2"));
     EXPECT_TRUE(packs.contains("vv-modal-v2"));
     EXPECT_TRUE(packs.contains("vv-thermal-v1"));
-    EXPECT_TRUE(packs.at("vv-static-v1").at("scope").contains("elements"));
-    EXPECT_EQ(vv::benchmarks_json().items().size(), 3u);
+    EXPECT_TRUE(packs.at("vv-static-v2").at("scope").contains("elements"));
+    EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 3);
-    EXPECT_EQ(res.at("passed").as_int(), 3);
+    EXPECT_EQ(res.at("total").as_int(), 5);
+    EXPECT_EQ(res.at("passed").as_int(), 5);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -4605,6 +4666,165 @@ TEST(UnitsTest, MmTSMatchesSiAndRecordsOriginalValues) {
     } catch (const job::JobException& e) {
         EXPECT_EQ(e.failure.exit_code, 3);
         EXPECT_NE(e.failure.field.find("job.material."), std::string::npos);
+    }
+    fs::remove_all(dir);
+}
+
+static std::pair<int, std::string> run_cli_convergence_capture(const std::string& manifest) {
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int rc = 0;
+    try {
+        rc = cli::convergence_command(manifest, false);
+    } catch (...) {
+        std::cout.rdbuf(old);
+        throw;
+    }
+    std::cout.rdbuf(old);
+    return {rc, ss.str()};
+}
+
+TEST(ConvergenceStudyTest, GciMathAndNonMonotonicHandling) {
+    auto r = convergence_study::compute(50.0, 4.0, 14.0, 2.0, 5.0, 1.0, 1.25);
+    EXPECT_TRUE(r.valid);
+    EXPECT_TRUE(r.monotonic);
+    EXPECT_NEAR(r.observed_order, 2.0, 1e-5);
+    EXPECT_NEAR(r.richardson_value, 2.0, 1e-4);
+    EXPECT_NEAR(r.gci_fine_relative, 0.75, 1e-4);
+    EXPECT_NEAR(r.gci_fine_absolute, 3.75, 1e-4);
+    auto bad = convergence_study::compute(10.0, 4.0, 12.0, 2.0, 11.0, 1.0, 1.25);
+    EXPECT_FALSE(bad.valid);
+    EXPECT_FALSE(bad.monotonic);
+    EXPECT_TRUE(bad.oscillatory);
+}
+
+TEST(ConvergenceStudyTest, CliManifestRunsLevelsAndEvaluatesAcceptance) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("convergence");
+    auto write_level = [&](const std::string& tag, int nx) {
+        auto m = mesh::generate_structured_quad(1.0, 0.25, nx, 2);
+        set_dimension(2);
+        postprocess::write_mesh_json((fs::path(dir) / (tag + ".json")).string(), m);
+        std::vector<int> fixed;
+        int load_node = 2 * (nx + 1) + nx;
+        for (int i = 0; i < m.num_nodes(); ++i) {
+            if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        }
+        std::ofstream f(fs::path(dir) / (tag + "_job.json"));
+        f << "{\"schema_version\":1,\"name\":\"" << tag << "\",\"mesh\":\"" << tag
+          << ".json\",\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cholesky\",\"integration\":\"full\","
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":[" << load_node
+          << "],\"components\":[0,-100]}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":2},\"vtk\":false}";
+    };
+    write_level("c", 4);
+    write_level("m", 8);
+    write_level("f", 16);
+    {
+        std::ofstream f(fs::path(dir) / "manifest.json");
+        f << "{\"schema_version\":1,\"name\":\"tip_study\","
+             "\"metric\":\"max_displacement_m\",\"safety_factor\":1.25,"
+             "\"acceptance\":{\"source\":\"test\",\"max_gci_relative\":1000.0,"
+             "\"min_observed_order\":0.1,\"max_relative_change\":1.0},"
+             "\"levels\":[{\"job\":\"f_job.json\",\"h\":0.0625},"
+             "{\"job\":\"c_job.json\",\"h\":0.25},"
+             "{\"job\":\"m_job.json\",\"h\":0.125}]}";
+    }
+    auto [rc, out] = run_cli_convergence_capture((fs::path(dir) / "manifest.json").string());
+    EXPECT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("outcome").as_string(), "pass");
+    EXPECT_EQ(r.at("levels").items().size(), 3u);
+    EXPECT_EQ(r.at("used_level_indices").items().size(), 3u);
+    EXPECT_TRUE(r.at("gci_valid").as_bool());
+    EXPECT_GT(r.at("observed_order").as_double(), 0.1);
+    EXPECT_TRUE(r.contains("richardson_value"));
+    EXPECT_TRUE(r.contains("gci_fine_relative"));
+    EXPECT_TRUE(fs::exists(fs::path(dir) / "convergence_runs" / "tip_study" / "level_0" / "result.json"));
+    // Coarse-to-fine input ordering must not matter: level 0 in output is h=0.25.
+    EXPECT_NEAR(r.at("levels").items()[0].at("h").as_double(), 0.25, 1e-12);
+
+    // Without acceptance criteria the computed GCI stays descriptive unknown.
+    {
+        std::ofstream f(fs::path(dir) / "manifest_no_acc.json");
+        f << "{\"schema_version\":1,\"name\":\"tip_study_no_acc\","
+             "\"metric\":\"max_displacement_m\","
+             "\"levels\":[{\"job\":\"c_job.json\",\"h\":0.25},"
+             "{\"job\":\"m_job.json\",\"h\":0.125},"
+             "{\"job\":\"f_job.json\",\"h\":0.0625}]}";
+    }
+    auto [rc2, out2] = run_cli_convergence_capture((fs::path(dir) / "manifest_no_acc.json").string());
+    EXPECT_EQ(rc2, 1) << out2;
+    json::Value r2 = json::Value::parse(out2);
+    EXPECT_EQ(r2.at("outcome").as_string(), "unknown");
+    fs::remove_all(dir);
+}
+
+TEST(LoaderHardeningTest, OversizedAndMalformedInputsFailClosed) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("loader_hardening");
+    auto write = [&](const std::string& name, const std::string& content) {
+        std::ofstream f(fs::path(dir) / name);
+        f << content;
+        return (fs::path(dir) / name).string();
+    };
+    const std::string huge_nodes = write(
+        "huge_nodes.msh",
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 999999999 1 999999999\n");
+    try {
+        (void)gmsh_io::load_msh(huge_nodes);
+        FAIL() << "huge declared node count must reject";
+    } catch (const std::exception& e) {
+        EXPECT_NE(std::string(e.what()).find("safety limit"), std::string::npos);
+    }
+    const std::string huge_elems = write(
+        "huge_elems.msh",
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 1 1 1\n3 1 0 1\n1\n0 0 0\n$EndNodes\n"
+        "$Elements\n1 999999999 1 999999999\n");
+    try {
+        (void)gmsh_io::load_msh(huge_elems);
+        FAIL() << "huge declared element count must reject";
+    } catch (const std::exception& e) {
+        EXPECT_NE(std::string(e.what()).find("safety limit"), std::string::npos);
+    }
+    const std::string truncated = write(
+        "truncated.msh", "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n");
+    try {
+        (void)gmsh_io::load_msh(truncated);
+        FAIL() << "truncated header must reject";
+    } catch (const std::exception& e) {
+        EXPECT_FALSE(std::string(e.what()).empty());
+    }
+    std::string deep = "[";
+    for (int i = 0; i < 80; ++i) deep += "[";
+    for (int i = 0; i < 80; ++i) deep += "]";
+    deep += "]";
+    try {
+        (void)json::Value::parse(deep);
+        FAIL() << "deep JSON nesting must reject";
+    } catch (const json::ParseError& e) {
+        EXPECT_NE(std::string(e.what()).find("nesting"), std::string::npos);
+    }
+    // Malformed gmsh random fuzz sweep must throw, never crash.
+    const char* malformed[] = {
+        "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 2 1 2\n3 1 0 2\n1 2\n0 0 0\n",
+        "$MeshFormat\n3.0 0 8\n$EndMeshFormat\n",
+        "$Nodes\n1 1 1 1\n3 1 0 1\n1\n0 0\n$EndNodes\n",
+        "$Elements\n1 1 1 1\n3 1 5 1\n1\n$EndElements\n"
+    };
+    int idx = 0;
+    for (const char* content : malformed) {
+        const std::string p = write("fuzz_" + std::to_string(idx++) + ".msh", content);
+        bool threw = false;
+        try {
+            (void)gmsh_io::load_msh(p);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        EXPECT_TRUE(threw) << content;
     }
     fs::remove_all(dir);
 }

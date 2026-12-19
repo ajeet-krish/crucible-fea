@@ -17,6 +17,7 @@ inline constexpr const char* CLI_VERSION = "1.0.0";
 inline constexpr const char* CONTRACT = "crucible-job-v1";
 inline constexpr const char* JOB_SCHEMA = "schema/job-v1.schema.json";
 inline constexpr const char* RESULT_SCHEMA = "schema/result-v1.schema.json";
+inline constexpr const char* CONVERGENCE_SCHEMA = "schema/convergence-v1.schema.json";
 
 struct AnalysisCapability {
     std::string id;
@@ -61,7 +62,8 @@ inline const std::vector<std::string>& explanation_sections() {
 inline const std::vector<std::string>& static_checks() {
     static const std::vector<std::string> v = {
         "boundary_resolution", "mesh_validity", "finite_values",
-        "linear_residual", "equilibrium", "energy_balance", "solver_convergence"
+        "linear_residual", "equilibrium", "reaction_balance", "energy_balance",
+        "stress_sanity", "solver_convergence"
     };
     return v;
 }
@@ -104,7 +106,7 @@ inline const std::vector<std::string>& thermal_plots() {
 inline const std::vector<AnalysisCapability>& analyses() {
     static const std::vector<AnalysisCapability> v = {
         {"static", "Linear static structural analysis (2D and 3D)", "stable", true, false,
-         "vv-static-v1", static_checks(), static_plots(),
+         "vv-static-v2", static_checks(), static_plots(),
          {"max_displacement_m", "max_von_mises_pa"},
          explanation_sections(), ""},
         {"modal", "Linear modal analysis (natural frequencies and mode shapes)", "stable", true, false,
@@ -129,8 +131,6 @@ inline const std::vector<AnalysisCapability>& analyses() {
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"thermoelastic", "Thermal stress coupling", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
-        {"step_convergence", "Stepwise convergence study and GCI", "planned", false, false, "",
-         {}, {}, {}, {}, "planned P1 capability"},
         {"progress_events", "Progress events and pollable status file", "planned", false, false, "",
          {}, {}, {}, {}, "planned P1 capability"},
         {"cad_meshing", "Solver-orchestrated Gmsh meshing from STEP", "planned", false, false, "",
@@ -159,6 +159,8 @@ inline const std::vector<CommandCapability>& commands() {
         {"result", "Read a result manifest and flag provenance drift", {"run"},
          {"--summary", "--pretty"}, true},
         {"check", "Evaluate acceptance criteria from a run result", {"run"}, {"--pretty"}, false},
+        {"convergence", "Run a convergence study and GCI over a job manifest", {"manifest"},
+         {"--pretty"}, false},
         {"report", "Render Markdown and self-contained HTML from result.json", {"run"},
          {"--pretty"}, true},
         {"vv", "List validated scope packs and benchmarks or run built-in V&V benchmarks", {},
@@ -368,6 +370,7 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
     json::Value schemas = json::Value::array();
     schemas.push(json::Value::string(JOB_SCHEMA));
     schemas.push(json::Value::string(RESULT_SCHEMA));
+    schemas.push(json::Value::string(CONVERGENCE_SCHEMA));
     out.set("schemas", std::move(schemas));
     out.set("output_contract", json::Value::string(
         "runs/<name>/result.json plus field files, plots and report; atomic directory publish; "

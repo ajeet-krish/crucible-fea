@@ -152,7 +152,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               120 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               124 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference
@@ -175,11 +175,10 @@ plot metadata and PNG validity, MCP tool generation and structured errors.
 
 ## Roadmap and limitations
 
-Progress events and status file, convergence study command with full GCI
-workflow and artifact archive packaging remain planned P1. Acceptance
-criteria, `check`, validated scope packs, `vv_manifest.json`, declared
-`mm-t-s` static and modal units and built-in V&V benchmarks are available.
-Further planned families include
+Progress events and status file, and artifact archive packaging remain planned
+P1. Acceptance criteria, `check`, convergence studies with GCI, validated
+scope packs, `vv_manifest.json`, declared `mm-t-s` static and modal units and
+built-in V&V benchmarks are available. Further planned families include
 transient dynamics, nonlinear, contact, buckling, plasticity, adaptive
 refinement, thermoelastic coupling and project applications.
 

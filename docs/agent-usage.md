@@ -123,7 +123,7 @@ solver-owned and cannot be disabled or loosened.
 
 | analysis | mandatory checks |
 |---|---|
-| static | `boundary_resolution`, `mesh_validity`, `finite_values`, `linear_residual`, `equilibrium`, `energy_balance`, `solver_convergence` |
+| static | `boundary_resolution`, `mesh_validity`, `finite_values`, `linear_residual`, `equilibrium`, `reaction_balance`, `energy_balance`, `stress_sanity`, `solver_convergence` |
 | modal | `boundary_resolution`, `mesh_validity`, `finite_values`, `mode_count`, `rigid_body_modes`, `subspace_convergence`, `eigen_residual` |
 | thermal | `boundary_resolution`, `mesh_validity`, `finite_values`, `linear_residual`, `energy_balance`, `solver_convergence` |
 
@@ -348,9 +348,48 @@ artifacts.
 
 `crucible vv` lists validated scope packs and benchmark metadata;
 `crucible vv --run` runs the built-in code-verification benchmarks (patch
-test, linear thermal gradient, slender cantilever modal frequency) and returns
-0 only when all pass. `status` and `convergence` remain planned and return
-`not_supported` with a hint.
+test, linear thermal gradient, slender cantilever modal frequency, reaction
+balance and synthetic GCI recovery) and returns 0 only when all pass. `status`
+remains planned and returns `not_supported` with a hint.
+
+## Convergence study and GCI
+
+`crucible convergence <manifest.json>` runs a mesh-refinement study over at
+least three contract jobs and evaluates observed order, Richardson
+extrapolation and the grid convergence index. Manifest schema
+`schema/convergence-v1.schema.json`:
+
+```json
+{
+  "schema_version": 1,
+  "name": "tip_study",
+  "metric": "max_displacement_m",
+  "safety_factor": 1.25,
+  "acceptance": {
+    "source": "mesh independence policy",
+    "max_gci_relative": 0.05,
+    "min_observed_order": 1.5,
+    "max_relative_change": 0.05
+  },
+  "levels": [
+    {"job": "coarse.json", "h": 0.25},
+    {"job": "medium.json", "h": 0.125},
+    {"job": "fine.json", "h": 0.0625}
+  ]
+}
+```
+
+Levels may be listed in any order; they are sorted by `h` from coarse to fine
+and duplicates are rejected. Each job is run through the normal contract into
+`convergence_runs/<name>/level_<i>`; relative job paths resolve from the
+manifest directory. The metric must be one of the supported scalar result
+metrics. Non-monotonic or indeterminate series, failed levels or invalid GCI
+yield outcome `unknown`, never a pass. Without acceptance criteria the computed
+GCI is reported with outcome `unknown` as descriptive. With criteria outcome is
+`pass` only when the series is valid and every criterion is satisfied; exit
+code is 0 for pass and 1 for fail or unknown. Output includes observed order,
+refinement ratios, Richardson value, relative and absolute GCI, relative fine
+change, monotonic and oscillatory flags, level results and criteria margins.
 
 ## Current limits
 
@@ -358,8 +397,9 @@ test, linear thermal gradient, slender cantilever modal frequency) and returns
 - 2D thermal is Q4 only; 3D thermal is T10 only; modal is Q4/T4/T10 only.
 - Unsupported Gmsh element types are reported and fail validation.
 - `pressure`/`traction` need triangular boundary faces from T4/T10 meshes.
-- Progress status, convergence study command with full GCI workflow, artifact
-  archive packaging and additional unit systems are planned P1.
+- Progress status, artifact archive packaging and additional unit systems are
+  planned P1.
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
-  remain internal source notes and are not installed as public headers.
+  remain internal source notes and are not installed as public headers; the
+  active convergence calculation lives in `src/convergence_analysis.hpp`.
 - No GPU compute, no WASM, no in-process concurrent solves.

@@ -29,6 +29,16 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 - Modal results report real subspace iterations, convergence and solve time;
   modal verification adds `rigid_body_modes` and `subspace_convergence` checks
   and uses V&V pack `vv-modal-v2`.
+- Static verification adds mandatory `reaction_balance` and `stress_sanity`
+  checks and uses V&V pack `vv-static-v2`; reactions are recovered from the
+  original assembled stiffness for both elimination and penalty BC modes.
+- Added `crucible convergence <manifest.json>` with observed order, Richardson
+  extrapolation, GCI, monotonic and oscillatory flags, acceptance criteria and
+  deterministic pass, fail or unknown outcomes; schema
+  `schema/convergence-v1.schema.json`.
+- Gmsh loader caps declared node, element, entity and block counts and rejects
+  truncated blocks; JSON file parsing caps input at 512 MB; malformed input
+  tests added.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default
@@ -48,7 +58,7 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   and `result.explanation.acceptance` with value, limit, margin and unit.
 - `crucible check <run_dir>` evaluates acceptance from result alone and exits
   0 for pass, 1 for fail or unknown.
-- Validated scope registry for `vv-static-v1`, `vv-modal-v2` and
+- Validated scope registry for `vv-static-v2`, `vv-modal-v2` and
   `vv-thermal-v1` exposed as `capabilities.vv_packs`; per-run
   `vv_manifest.json` with pack scope, check statuses, benchmark ids, field hash
   and artifact hashes.

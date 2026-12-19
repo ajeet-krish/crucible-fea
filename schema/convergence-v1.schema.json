@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "crucible-convergence-v1.schema.json",
+  "title": "CrucibleFEA convergence study manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "metric",
+    "levels"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File-name-safe study name; convergence runs are written under convergence_runs/<name>."
+    },
+    "metric": {
+      "type": "string",
+      "enum": [
+        "max_displacement_m",
+        "max_von_mises_pa",
+        "min_frequency_hz",
+        "max_frequency_hz",
+        "min_temperature_k",
+        "max_temperature_k"
+      ],
+      "description": "Result metric compared across refinement levels."
+    },
+    "safety_factor": {
+      "type": "number",
+      "minimum": 1.0,
+      "default": 1.25,
+      "description": "Grid convergence index safety factor Fs."
+    },
+    "acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "max_gci_relative": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_observed_order": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_relative_change": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "levels": {
+      "type": "array",
+      "minItems": 3,
+      "description": "At least three job levels with distinct nominal mesh sizes h; sorted internally from coarse (largest h) to fine (smallest h).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job",
+          "h"
+        ],
+        "properties": {
+          "job": {
+            "type": "string",
+            "minLength": 1
+          },
+          "h": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      }
+    }
+  }
+}

@@ -56,8 +56,10 @@ evaluated into `result.acceptance` with outcome `pass`, `fail` or `unknown`
 and margins. `crucible check <run_dir>` prints the deterministic acceptance
 outcome (exit 0 for pass, 1 for fail or unknown). Without criteria the outcome
 is `unknown` and descriptive. `crucible vv` lists validated scope packs and
-benchmarks; `crucible vv --run` runs built-in V&V benchmarks. Each run writes
-`vv_manifest.json` with pack scope, check statuses and artifact hashes.
+benchmarks; `crucible vv --run` runs built-in V&V benchmarks. `crucible
+convergence <manifest.json>` runs a GCI study over at least three job levels
+and returns pass, fail or unknown. Each run writes `vv_manifest.json` with pack
+scope, check statuses and artifact hashes.
 
 ## Boundary conditions
 

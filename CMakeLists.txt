@@ -62,6 +62,7 @@ set(FEA_HEADERS
   src/buckling.hpp
   src/cli_run.hpp
   src/contact.hpp
+  src/convergence_analysis.hpp
   src/dynamics.hpp
   src/elements.hpp
   src/elements_3d.hpp

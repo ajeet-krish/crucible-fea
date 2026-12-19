@@ -483,7 +483,7 @@ inline Bundle verify_static(const job::Job& j, const Mesh& m, const fea::SolveRe
                             LinearSolverType solver_used, const ThresholdRequest& tr) {
     Bundle b;
     b.analysis = "static";
-    b.vv_pack = "vv-static-v1";
+    b.vv_pack = "vv-static-v2";
     const bool is_cg = (solver_used == LinearSolverType::CG);
     const double res_def = is_cg ? RESIDUAL_TOL_CG : RESIDUAL_TOL_DIRECT;
     const double res_tol = requested_or_default(tr.has_residual, tr.residual, res_def,
@@ -543,6 +543,47 @@ inline Bundle verify_static(const job::Job& j, const Mesh& m, const fea::SolveRe
         "relative_equilibrium_residual", lm.equilibrium_relative, eq_tol, "<=", "1",
         "Internal forces do not balance applied loads at free nodes; the stress field is not in equilibrium",
         "Refine or repair the mesh, check load application, and rerun with a direct solver if needed"));
+
+    // Global reaction balance: sum of support reactions plus total applied load
+    // must vanish in every translational direction.
+    double applied_sum[3] = {0.0, 0.0, 0.0};
+    double reaction_sum[3] = {0.0, 0.0, 0.0};
+    const int dim_check = m.effective_dim();
+    for (const auto& bc : m.neumann) {
+        if (bc.dof >= 0 && bc.dof < dim_check) applied_sum[bc.dof] += bc.value;
+    }
+    bool reactions_available = (static_cast<int>(res.reactions.size()) == m.num_dofs());
+    if (reactions_available) {
+        for (int i = 0; i < m.num_nodes(); ++i) {
+            for (int d = 0; d < dim_check; ++d) {
+                reaction_sum[d] += res.reactions[static_cast<size_t>(m.dof_index(i, d))];
+            }
+        }
+    }
+    double balance_sq = 0.0, a_sq = 0.0, r_sq = 0.0;
+    for (int d = 0; d < dim_check; ++d) {
+        const double bal = applied_sum[d] + reaction_sum[d];
+        balance_sq += bal * bal;
+        a_sq += applied_sum[d] * applied_sum[d];
+        r_sq += reaction_sum[d] * reaction_sum[d];
+    }
+    const double balance_norm = std::sqrt(balance_sq);
+    const double scale_norm = std::max(std::sqrt(a_sq), std::sqrt(r_sq));
+    const double reaction_rel = (scale_norm > 1e-300)
+                                    ? balance_norm / scale_norm
+                                    : (balance_norm > 1e-300 ? 1.0 : 0.0);
+    Check rb = make_check(
+        "reaction_balance",
+        "Support reactions balance the total applied load",
+        "relative_reaction_balance_error = ||sum(R_support) + sum(f_applied)||_2 / "
+        "max(||sum(R_support)||_2, ||sum(f_applied)||_2) over translational components. "
+        "Reactions are recovered from the original assembled stiffness at constrained DOFs.",
+        "relative_reaction_balance_error", reaction_rel, EQUILIBRIUM_TOL, "<=", "1",
+        "Global force balance is violated; the solution or load path is inconsistent",
+        "Check constraints, applied loads and solver convergence, then rerun");
+    if (!reactions_available) rb.status = "fail";
+    b.checks.push_back(rb);
+
     b.checks.push_back(make_check(
         "energy_balance",
         "Strain energy equals external work for the linear solution",
@@ -551,6 +592,29 @@ inline Bundle verify_static(const job::Job& j, const Mesh& m, const fea::SolveRe
         "relative_energy_error", lm.energy_relative, en_tol, "<=", "1",
         "The solution violates work-energy balance; displacement and stress results cannot be trusted",
         "Check constraints, loads and solver convergence, then rerun with a direct solver if needed"));
+
+    long long invalid_stresses = 0;
+    for (const auto& s : res.stresses) {
+        const double scale = std::max({1.0, std::abs(s.sigma_1), std::abs(s.sigma_2), std::abs(s.sigma_3)});
+        const double tol = 1e-9 * scale;
+        if (!std::isfinite(s.von_mises) || s.von_mises < -tol) ++invalid_stresses;
+        if (!std::isfinite(s.sigma_1) || !std::isfinite(s.sigma_2) || !std::isfinite(s.sigma_3)) {
+            ++invalid_stresses;
+        } else if (dim_check == 2) {
+            if (s.sigma_1 + tol < s.sigma_2) ++invalid_stresses;
+        } else {
+            if (s.sigma_1 + tol < s.sigma_2 || s.sigma_2 + tol < s.sigma_3) ++invalid_stresses;
+        }
+    }
+    b.checks.push_back(make_check(
+        "stress_sanity",
+        "Recovered stresses are finite and internally consistent",
+        "invalid_stress_count counts elements with non-finite principal stresses or von Mises, "
+        "negative von Mises, or principal stresses out of descending order (sigma_1 >= sigma_2 >= sigma_3 in 3D; "
+        "sigma_1 >= sigma_2 in 2D).",
+        "invalid_stress_count", static_cast<double>(invalid_stresses), 0.0, "==", "elements",
+        "Stress recovery produced invalid values; strength conclusions are unreliable",
+        "Check element quality, material values and postprocessing, then rerun"));
     Check conv = make_check(
         "solver_convergence",
         "Linear solver reported convergence within its iteration limit",

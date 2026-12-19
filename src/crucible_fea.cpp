@@ -306,6 +306,13 @@ void write_vtu(
 
 namespace gmsh_io {
 
+namespace {
+constexpr size_t MAX_GMSH_NODES = 5000000;
+constexpr size_t MAX_GMSH_ELEMENTS = 10000000;
+constexpr size_t MAX_GMSH_ENTITIES = 2000000;
+constexpr size_t MAX_GMSH_BLOCKS = 1000000;
+}
+
 Mesh load_msh(const std::string& filepath) {
     std::ifstream in(filepath);
     if (!in.is_open()) {
@@ -361,6 +368,11 @@ Mesh load_msh(const std::string& filepath) {
         } else if (line == "$Entities") {
             size_t np = 0, nc = 0, ns = 0, nv = 0;
             in >> np >> nc >> ns >> nv;
+            if (!in || np > MAX_GMSH_ENTITIES || nc > MAX_GMSH_ENTITIES ||
+                ns > MAX_GMSH_ENTITIES || nv > MAX_GMSH_ENTITIES) {
+                throw std::runtime_error(
+                    "gmsh_io::load_msh: declared entity count exceeds safety limit");
+            }
 
             auto read_entity_block = [&](int dim, size_t count) {
                 for (size_t i = 0; i < count; ++i) {
@@ -395,6 +407,10 @@ Mesh load_msh(const std::string& filepath) {
         } else if (line == "$Nodes") {
             size_t num_blocks = 0, num_nodes = 0, min_tag = 0, max_tag = 0;
             in >> num_blocks >> num_nodes >> min_tag >> max_tag;
+            if (!in || num_blocks > MAX_GMSH_BLOCKS || num_nodes > MAX_GMSH_NODES) {
+                throw std::runtime_error(
+                    "gmsh_io::load_msh: declared node count or block count exceeds safety limit");
+            }
             m.nodes.reserve(num_nodes);
             node_map.reserve(num_nodes);
 
@@ -402,15 +418,28 @@ Mesh load_msh(const std::string& filepath) {
                 int edim = 0, etag = 0, param = 0;
                 size_t n_in_block = 0;
                 in >> edim >> etag >> param >> n_in_block;
+                if (!in || n_in_block > MAX_GMSH_NODES) {
+                    throw std::runtime_error(
+                        "gmsh_io::load_msh: node block exceeds safety limit");
+                }
                 std::vector<size_t> tags(n_in_block);
                 for (size_t i = 0; i < n_in_block; ++i) in >> tags[i];
+                if (!in) {
+                    throw std::runtime_error("gmsh_io::load_msh: truncated or malformed node tags");
+                }
                 for (size_t i = 0; i < n_in_block; ++i) {
                     double x = 0.0, y = 0.0, z = 0.0;
                     in >> x >> y >> z;
+                    if (!in) {
+                        throw std::runtime_error("gmsh_io::load_msh: truncated or malformed node coordinates");
+                    }
                     if (param != 0) {
                         for (int p = 0; p < edim; ++p) {
                             double uv = 0.0;
                             in >> uv;
+                            if (!in) {
+                                throw std::runtime_error("gmsh_io::load_msh: truncated node parameters");
+                            }
                         }
                     }
                     int idx = static_cast<int>(m.nodes.size());
@@ -422,6 +451,10 @@ Mesh load_msh(const std::string& filepath) {
         } else if (line == "$Elements") {
             size_t num_blocks = 0, num_elems = 0, min_tag = 0, max_tag = 0;
             in >> num_blocks >> num_elems >> min_tag >> max_tag;
+            if (!in || num_blocks > MAX_GMSH_BLOCKS || num_elems > MAX_GMSH_ELEMENTS) {
+                throw std::runtime_error(
+                    "gmsh_io::load_msh: declared element count or block count exceeds safety limit");
+            }
 
             auto nodes_per_type = [](int etype) -> int {
                 switch (etype) {
@@ -442,6 +475,10 @@ Mesh load_msh(const std::string& filepath) {
                 int edim = 0, etag = 0, etype = 0;
                 size_t n_in_block = 0;
                 in >> edim >> etag >> etype >> n_in_block;
+                if (!in || n_in_block > MAX_GMSH_ELEMENTS) {
+                    throw std::runtime_error(
+                        "gmsh_io::load_msh: element block exceeds safety limit");
+                }
                 type_counts[etype] += static_cast<long long>(n_in_block);
                 int nn = nodes_per_type(etype);
 
@@ -459,6 +496,9 @@ Mesh load_msh(const std::string& filepath) {
                 for (size_t i = 0; i < n_in_block; ++i) {
                     size_t elem_tag = 0;
                     in >> elem_tag;
+                    if (!in) {
+                        throw std::runtime_error("gmsh_io::load_msh: truncated or malformed element block");
+                    }
                     if (nn == 0) {
                         std::string rest;
                         std::getline(in, rest);
@@ -468,6 +508,9 @@ Mesh load_msh(const std::string& filepath) {
                     for (int k = 0; k < nn; ++k) {
                         size_t ntag = 0;
                         in >> ntag;
+                        if (!in) {
+                            throw std::runtime_error("gmsh_io::load_msh: truncated element connectivity");
+                        }
                         conn[k] = node_map.at(ntag);
                     }
 

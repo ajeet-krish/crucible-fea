@@ -1,6 +1,7 @@
 #pragma once
 #include "registry.hpp"
 #include "verification.hpp"
+#include "convergence_analysis.hpp"
 #include "fea.hpp"
 #include "dynamics.hpp"
 #include "thermal.hpp"
@@ -21,7 +22,10 @@
 namespace vv {
 
 inline const std::vector<std::string>& static_benchmark_ids() {
-    static const std::vector<std::string> v = {"static_q4_patch_constant_strain"};
+    static const std::vector<std::string> v = {
+        "static_q4_patch_constant_strain",
+        "static_reaction_balance",
+        "convergence_gci_synthetic"};
     return v;
 }
 inline const std::vector<std::string>& modal_benchmark_ids() {
@@ -41,7 +45,7 @@ inline json::Value string_array_json(const std::vector<std::string>& v) {
 
 inline json::Value pack_scope(const std::string& pack) {
     json::Value s = json::Value::object();
-    if (pack == "vv-static-v1") {
+    if (pack == "vv-static-v2") {
         s.set("analysis", json::Value::string("static"));
         s.set("elements", string_array_json({"Q4", "Q8", "T3", "T4", "H8", "T10", "bar"}));
         s.set("boundary_conditions", string_array_json({"constraint", "force", "pressure", "traction"}));
@@ -89,7 +93,7 @@ inline json::Value packs_json() {
     json::Value out = json::Value::object();
     struct Pack { const char* id; const char* analysis; const std::vector<std::string>* ids; };
     const Pack packs[] = {
-        {"vv-static-v1", "static", &static_benchmark_ids()},
+        {"vv-static-v2", "static", &static_benchmark_ids()},
         {"vv-modal-v2", "modal", &modal_benchmark_ids()},
         {"vv-thermal-v1", "thermal", &thermal_benchmark_ids()},
     };
@@ -104,7 +108,7 @@ inline json::Value packs_json() {
 }
 
 inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pack) {
-    if (pack == "vv-static-v1") return static_benchmark_ids();
+    if (pack == "vv-static-v2") return static_benchmark_ids();
     if (pack == "vv-modal-v2") return modal_benchmark_ids();
     if (pack == "vv-thermal-v1") return thermal_benchmark_ids();
     static const std::vector<std::string> empty;
@@ -133,6 +137,12 @@ inline json::Value benchmarks_json() {
     add("thermal_q4_linear_gradient", "thermal",
         "Q4 2D steady conduction recovers a linear temperature field between fixed temperatures",
         "max absolute nodal temperature error <= 1e-4 K", 1e-4);
+    add("static_reaction_balance", "static",
+        "Static cantilever support reactions balance the total applied load",
+        "relative reaction balance error <= 1e-6", 1e-6);
+    add("convergence_gci_synthetic", "static",
+        "GCI function recovers known order and Richardson value from an analytic h^2 sequence",
+        "max absolute error in order, Richardson value and relative GCI <= 1e-4", 1e-4);
     return a;
 }
 
@@ -251,10 +261,66 @@ inline json::Value run_modal_q4_slender_cantilever() {
                        "relative_to_Euler_Bernoulli");
 }
 
+inline json::Value run_static_reaction_balance() {
+    set_dimension(2);
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    m.mat = Material::steel();
+    m.mat.t = 0.01;
+    m.plane = PlaneType::STRESS;
+    job::Job j;
+    j.name = "reaction_benchmark";
+    j.analysis = "static";
+    job::BCSpec fixed_bc;
+    fixed_bc.type = "constraint";
+    fixed_bc.field = "job.boundary_conditions[0]";
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+            fixed_bc.nodes.push_back(i);
+        }
+    }
+    j.bcs.push_back(fixed_bc);
+    int tip = 2 * 9 + 8;  // top-right node: y row 2, x column 8
+    m.neumann.push_back({tip, 1, -100.0});
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    auto res = fea::solve(m, cfg);
+    verify::ThresholdRequest tr;
+    auto bundle = verify::verify_static(j, m, res, res.solver_used, tr);
+    double measured = 1.0;
+    bool passed = false;
+    for (const auto& c : bundle.checks) {
+        if (c.id == "reaction_balance") {
+            measured = c.value;
+            passed = (c.status == "pass");
+        }
+    }
+    return case_result("static_reaction_balance", "static", passed,
+                       "relative_reaction_balance_error", measured, 0.0,
+                       verify::EQUILIBRIUM_TOL, "relative");
+}
+
+inline json::Value run_convergence_gci_synthetic() {
+    auto r = convergence_study::compute(50.0, 4.0, 14.0, 2.0, 5.0, 1.0, 1.25);
+    double err = std::max({std::abs(r.observed_order - 2.0),
+                           std::abs(r.richardson_value - 2.0),
+                           std::abs(r.gci_fine_relative - 0.75)});
+    bool passed = r.valid && r.monotonic && err <= 1e-4;
+    return case_result("convergence_gci_synthetic", "static", passed,
+                       "max_gci_function_error", err, 0.0, 1e-4, "absolute");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
     if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
     if (id == "thermal_q4_linear_gradient") return run_thermal_q4_linear_gradient();
+    if (id == "static_reaction_balance") return run_static_reaction_balance();
+    if (id == "convergence_gci_synthetic") return run_convergence_gci_synthetic();
     json::Value o = json::Value::object();
     o.set("id", json::Value::string(id));
     o.set("passed", json::Value::boolean(false));
@@ -267,7 +333,9 @@ inline json::Value run_all_benchmarks() {
     int passed = 0, failed = 0;
     for (const char* id : {"static_q4_patch_constant_strain",
                            "modal_q4_slender_cantilever",
-                           "thermal_q4_linear_gradient"}) {
+                           "thermal_q4_linear_gradient",
+                           "static_reaction_balance",
+                           "convergence_gci_synthetic"}) {
         json::Value c = run_benchmark(id);
         if (c.contains("passed") && c.at("passed").is_bool() && c.at("passed").as_bool()) ++passed;
         else ++failed;

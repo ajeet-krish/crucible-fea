@@ -456,6 +456,7 @@ struct SolveResult {
     LinearSolverType solver_used = LinearSolverType::AUTO;
     long long estimated_peak_mb = 0;
     long long estimated_dofs = 0;
+    std::vector<double> reactions;  // K_orig * u - f_applied at constrained DOFs
 };
 
 // Shared auto preconditioner policy used by plan and solve.
@@ -522,13 +523,15 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
 
     // 2. Build RHS
     auto f = build_rhs(m);
+    const std::vector<double> f_original = f;
 
     // 3. Apply Dirichlet BCs & convert to CSR
     CSRMatrix K_csr;
     if (config.bc_mode == BCEnforcement::PENALTY) {
         double penalty = compute_penalty(K_coo);
-        apply_dirichlet_penalty(K_coo, m, penalty);
-        K_csr = K_coo.to_csr();
+        COOMatrix K_penalty = K_coo;  // keep original K_coo for reaction recovery
+        apply_dirichlet_penalty(K_penalty, m, penalty);
+        K_csr = K_penalty.to_csr();
         modify_rhs_dirichlet(f, m, penalty);
     } else {
         K_csr = K_coo.to_csr();
@@ -607,6 +610,31 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
         u = chol.solve(f);
     }
 
+    // Reaction forces at constrained DOFs from original K and applied loads:
+    // R_c = (K_orig * u)_c - f_applied_c.
+    std::vector<double> reactions(static_cast<size_t>(m.num_dofs()), 0.0);
+    std::vector<bool> constrained(static_cast<size_t>(m.num_dofs()), false);
+    for (const auto& bc : m.dirichlet) {
+        int d = m.dof_index(bc.node, bc.dof);
+        if (d >= 0 && d < m.num_dofs()) constrained[static_cast<size_t>(d)] = true;
+    }
+    if (static_cast<int>(u.size()) == m.num_dofs()) {
+        for (size_t k = 0; k < K_coo.val.size(); ++k) {
+            const int r = K_coo.row[k];
+            if (r >= 0 && r < m.num_dofs() && constrained[static_cast<size_t>(r)]) {
+                const int c = K_coo.col[k];
+                if (c >= 0 && c < m.num_dofs()) {
+                    reactions[static_cast<size_t>(r)] += K_coo.val[k] * u[static_cast<size_t>(c)];
+                }
+            }
+        }
+        for (int i = 0; i < m.num_dofs(); ++i) {
+            if (constrained[static_cast<size_t>(i)]) {
+                reactions[static_cast<size_t>(i)] -= f_original[static_cast<size_t>(i)];
+            }
+        }
+    }
+
     // 6. Post-process
     if (config.verbose) std::cout << "Computing stresses..." << std::endl;
     auto stresses = postprocess::compute_all_stresses(m, u);
@@ -638,7 +666,7 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     }
 
     return { u, stresses, K_csr, f, cg_iters, solve_time, cg_conv, final_prec,
-             chosen, peak_bytes / (1024LL * 1024LL), est.dofs };
+             chosen, peak_bytes / (1024LL * 1024LL), est.dofs, std::move(reactions) };
 }
 
 inline SolveResult solve(Mesh& m, bool use_cg = false,

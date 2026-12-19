@@ -7,6 +7,7 @@
 #include "explanation.hpp"
 #include "acceptance.hpp"
 #include "vv.hpp"
+#include "convergence_analysis.hpp"
 #include "runtime.hpp"
 #include <chrono>
 #include <csignal>
@@ -1422,6 +1423,309 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
             temp_created = false;
         }
         return print_failure(f);
+    }
+}
+
+// ------------------------------------------------------------------
+// convergence (GCI study over a manifest of contract jobs)
+// ------------------------------------------------------------------
+inline int convergence_command(const std::string& manifest_path_arg, bool pretty) {
+    try {
+        fs::path mpath = fs::absolute(manifest_path_arg).lexically_normal();
+        if (!fs::exists(mpath)) {
+            job::fail(7, "io_error", "manifest", "manifest file not found: " + mpath.string());
+        }
+        json::Value root;
+        try {
+            root = json::Value::parse_file(mpath.string());
+        } catch (const json::ParseError& e) {
+            job::fail(3, "schema_error", "manifest", std::string("invalid JSON: ") + e.what());
+        }
+        if (!root.is_object()) job::fail(3, "schema_error", "manifest", "manifest must be a JSON object");
+        job::check_allowed(root, "manifest",
+                           {"schema_version", "name", "metric", "safety_factor",
+                            "acceptance", "levels"});
+        const long long sv = job::opt_int(root, "schema_version", "manifest", 0, true);
+        if (sv != 1) {
+            job::fail(3, "schema_error", "manifest.schema_version",
+                      "unsupported schema_version " + std::to_string(sv),
+                      "this CLI supports convergence manifest schema_version 1");
+        }
+        const std::string name = job::req_string(root, "name", "manifest");
+        if (name.empty() || name.find('/') != std::string::npos ||
+            name.find('\\') != std::string::npos || name == "." || name == "..") {
+            job::fail(3, "schema_error", "manifest.name",
+                      "name must be a non-empty file-name-safe string");
+        }
+        const std::string metric = job::req_string(root, "metric", "manifest");
+        const std::vector<std::string> allowed_metrics = {
+            "max_displacement_m", "max_von_mises_pa", "min_frequency_hz",
+            "max_frequency_hz", "min_temperature_k", "max_temperature_k"};
+        bool metric_ok = false;
+        for (const auto& m : allowed_metrics) if (m == metric) metric_ok = true;
+        if (!metric_ok) {
+            job::fail(4, "validation_error", "manifest.metric",
+                      "unsupported convergence metric '" + metric + "'",
+                      "allowed metrics: " + job::list_keys(allowed_metrics));
+        }
+        double safety = job::opt_number(root, "safety_factor", "manifest", 1.25);
+        if (!(safety >= 1.0) || !std::isfinite(safety)) {
+            job::fail(3, "schema_error", "manifest.safety_factor",
+                      "safety_factor must be a finite number >= 1.0");
+        }
+        struct Limit { std::string name, op; double value; };
+        std::vector<Limit> limits;
+        std::string acceptance_source = "manifest acceptance";
+        if (const json::Value* acc = root.find("acceptance")) {
+            job::check_object(*acc, "manifest.acceptance");
+            job::check_allowed(*acc, "manifest.acceptance",
+                               {"source", "max_gci_relative", "min_observed_order",
+                                "max_relative_change"});
+            acceptance_source = job::opt_string(*acc, "source", "manifest.acceptance",
+                                                "manifest acceptance");
+            auto add_limit = [&](const char* key, const char* op, const char* field) {
+                if (acc->contains(key)) {
+                    double v = job::opt_number(*acc, key, "manifest.acceptance", 0.0, true);
+                    if (!(v >= 0.0) || !std::isfinite(v)) {
+                        job::fail(3, "schema_error", field, "'" + std::string(key) + "' must be finite and >= 0");
+                    }
+                    limits.push_back({key, op, v});
+                }
+            };
+            add_limit("max_gci_relative", "<=", "manifest.acceptance.max_gci_relative");
+            add_limit("min_observed_order", ">=", "manifest.acceptance.min_observed_order");
+            add_limit("max_relative_change", "<=", "manifest.acceptance.max_relative_change");
+        }
+        const json::Value* levels_v = root.find("levels");
+        if (!levels_v || !levels_v->is_array() || levels_v->arr_val.size() < 3) {
+            job::fail(3, "schema_error", "manifest.levels",
+                      "manifest.levels must be an array of at least 3 levels");
+        }
+        struct LevelSpec { fs::path job; double h = 0.0; size_t original_index = 0; };
+        std::vector<LevelSpec> specs;
+        const fs::path mdir = mpath.parent_path();
+        for (size_t i = 0; i < levels_v->arr_val.size(); ++i) {
+            const std::string field = "manifest.levels[" + std::to_string(i) + "]";
+            const json::Value& lv = levels_v->arr_val[i];
+            job::check_object(lv, field);
+            job::check_allowed(lv, field, {"job", "h"});
+            LevelSpec ls;
+            ls.job = fs::path(job::req_string(lv, "job", field));
+            if (!ls.job.is_absolute()) ls.job = (mdir / ls.job).lexically_normal();
+            ls.h = job::opt_number(lv, "h", field, 0.0, true);
+            if (!(ls.h > 0.0) || !std::isfinite(ls.h)) {
+                job::fail(3, "schema_error", field + ".h", "h must be a finite positive number");
+            }
+            ls.original_index = i;
+            specs.push_back(std::move(ls));
+        }
+        std::sort(specs.begin(), specs.end(),
+                  [](const LevelSpec& a, const LevelSpec& b) { return a.h > b.h; });
+        for (size_t i = 1; i < specs.size(); ++i) {
+            if (std::abs(specs[i].h - specs[i - 1].h) <= 1e-15) {
+                job::fail(3, "schema_error", "manifest.levels",
+                          "level h values must be distinct");
+            }
+        }
+
+        const fs::path runs_root = mdir / "convergence_runs" / name;
+        json::Value levels_out = json::Value::array();
+        struct LevelValue { double h, value; int original_index; };
+        std::vector<LevelValue> available;
+        bool any_level_failed = false;
+        std::string failure_reason;
+        for (size_t i = 0; i < specs.size(); ++i) {
+            const auto& ls = specs[i];
+            const fs::path out_dir = runs_root / ("level_" + std::to_string(i));
+            CliOverrides ov;
+            ov.has_out = true;
+            ov.out_dir = out_dir;
+            ov.overwrite = true;
+            int rc = 0;
+            std::string captured;
+            {
+                std::ostringstream ss;
+                std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+                try {
+                    rc = run_job_command(ls.job.string(), ov, false, false);
+                } catch (...) {
+                    std::cout.rdbuf(old);
+                    throw;
+                }
+                std::cout.rdbuf(old);
+                captured = ss.str();
+            }
+            json::Value lo = json::Value::object();
+            lo.set("original_index", json::Value::number(static_cast<double>(ls.original_index)));
+            lo.set("job", json::Value::string(ls.job.string()));
+            lo.set("h", json::Value::number(ls.h));
+            lo.set("run_dir", json::Value::string(out_dir.string()));
+            lo.set("exit_code", json::Value::number(rc));
+            const fs::path rp = out_dir / "result.json";
+            const json::Value* value_ptr = nullptr;
+            json::Value result;
+            bool has_result = false;
+            if (fs::exists(rp)) {
+                try {
+                    result = json::Value::parse_file(rp.string());
+                    has_result = result.is_object();
+                } catch (...) {
+                }
+            }
+            bool ok = false;
+            double value = 0.0;
+            if (has_result) {
+                const json::Value* verdict = result.find("verdict");
+                if (verdict && verdict->is_string()) lo.set("verdict", *verdict);
+                const json::Value* results = result.find("results");
+                if (results && results->is_object()) {
+                    value_ptr = results->find(metric);
+                    if (value_ptr && value_ptr->is_number() && std::isfinite(value_ptr->as_double())) {
+                        value = value_ptr->as_double();
+                        ok = (rc == 0 && verdict && verdict->is_string() &&
+                              verdict->as_string() != "failed");
+                    }
+                }
+            }
+            if (ok) {
+                lo.set("value", json::Value::number(value));
+                lo.set("status", json::Value::string("ok"));
+                available.push_back({ls.h, value, static_cast<int>(ls.original_index)});
+            } else {
+                lo.set("value", json::Value::null());
+                lo.set("status", json::Value::string("unavailable"));
+                any_level_failed = true;
+                if (failure_reason.empty()) {
+                    failure_reason = "level " + std::to_string(ls.original_index) +
+                                     " did not produce a verified metric '" + metric + "'";
+                }
+            }
+            levels_out.push(std::move(lo));
+        }
+
+        json::Value out = json::Value::object();
+        out.set("status", json::Value::string("ok"));
+        out.set("schema_version", json::Value::number(1));
+        out.set("name", json::Value::string(name));
+        out.set("metric", json::Value::string(metric));
+        out.set("safety_factor", json::Value::number(safety));
+        out.set("levels", levels_out);
+
+        convergence_study::Result gci;
+        bool have_three = (available.size() >= 3);
+        std::vector<LevelValue> used;
+        if (have_three) {
+            // available is in coarse-to-fine order (sorted descending h)
+            used.assign(available.end() - 3, available.end());
+            json::Value used_json = json::Value::array();
+            for (const auto& lv : used) {
+                used_json.push(json::Value::number(static_cast<double>(lv.original_index)));
+            }
+            out.set("used_level_indices", std::move(used_json));
+            gci = convergence_study::compute(used[0].value, used[0].h,
+                                             used[1].value, used[1].h,
+                                             used[2].value, used[2].h, safety);
+        }
+        std::string outcome = "unknown";
+        std::string reason;
+        if (any_level_failed) {
+            outcome = "unknown";
+            reason = failure_reason;
+        } else if (!have_three) {
+            outcome = "unknown";
+            reason = "fewer than three verified level values are available";
+        } else if (!gci.valid) {
+            outcome = "unknown";
+            reason = gci.reason.empty() ? "GCI could not be computed" : gci.reason;
+        }
+        if (have_three) {
+            out.set("observed_order", json::Value::number(gci.observed_order));
+            out.set("refinement_ratio_21", json::Value::number(gci.refinement_ratio_21));
+            out.set("refinement_ratio_32", json::Value::number(gci.refinement_ratio_32));
+            out.set("richardson_value", json::Value::number(gci.richardson_value));
+            out.set("gci_fine_relative", json::Value::number(gci.gci_fine_relative));
+            out.set("gci_fine_absolute", json::Value::number(gci.gci_fine_absolute));
+            out.set("relative_change_fine", json::Value::number(gci.relative_change_fine));
+            out.set("monotonic", json::Value::boolean(gci.monotonic));
+            out.set("oscillatory", json::Value::boolean(gci.oscillatory));
+            out.set("gci_valid", json::Value::boolean(gci.valid));
+        }
+        json::Value acc_out = json::Value::object();
+        acc_out.set("source", json::Value::string(acceptance_source));
+        json::Value criteria_out = json::Value::array();
+        bool all_satisfied = true;
+        bool all_evaluable = true;
+        if (limits.empty()) {
+            acc_out.set("criteria_supplied", json::Value::boolean(false));
+        } else {
+            acc_out.set("criteria_supplied", json::Value::boolean(true));
+            for (const auto& lim : limits) {
+                json::Value c = json::Value::object();
+                c.set("name", json::Value::string(lim.name));
+                c.set("op", json::Value::string(lim.op));
+                c.set("limit", json::Value::number(lim.value));
+                double val = 0.0;
+                bool evaluable = gci.valid;
+                if (lim.name == "max_gci_relative") val = gci.gci_fine_relative;
+                else if (lim.name == "min_observed_order") val = gci.observed_order;
+                else if (lim.name == "max_relative_change") val = gci.relative_change_fine;
+                else evaluable = false;
+                bool sat = false;
+                double margin = 0.0;
+                if (evaluable) {
+                    if (lim.op == "<=") { sat = val <= lim.value; margin = lim.value - val; }
+                    else { sat = val >= lim.value; margin = val - lim.value; }
+                    if (!sat) all_satisfied = false;
+                } else {
+                    all_evaluable = false;
+                    all_satisfied = false;
+                }
+                c.set("value", evaluable ? json::Value::number(val) : json::Value::null());
+                c.set("margin", evaluable ? json::Value::number(margin) : json::Value::null());
+                c.set("satisfied", json::Value::boolean(sat));
+                c.set("evaluable", json::Value::boolean(evaluable));
+                criteria_out.push(std::move(c));
+            }
+            acc_out.set("criteria", std::move(criteria_out));
+        }
+
+        if (limits.empty()) {
+            acc_out.set("outcome", json::Value::string("unknown"));
+            if (reason.empty()) {
+                reason = gci.valid
+                             ? "GCI computed; no acceptance criteria supplied, so outcome is descriptive unknown"
+                             : "GCI could not be computed";
+            }
+            outcome = "unknown";
+        } else if (!gci.valid) {
+            acc_out.set("outcome", json::Value::string("unknown"));
+            outcome = "unknown";
+            if (reason.empty()) reason = gci.reason.empty() ? "GCI could not be computed" : gci.reason;
+        } else if (!all_evaluable) {
+            acc_out.set("outcome", json::Value::string("unknown"));
+            outcome = "unknown";
+            reason = "one or more convergence criteria could not be evaluated";
+        } else if (all_satisfied) {
+            acc_out.set("outcome", json::Value::string("pass"));
+            outcome = "pass";
+            reason = "all convergence criteria satisfied";
+        } else {
+            acc_out.set("outcome", json::Value::string("fail"));
+            outcome = "fail";
+            reason = "one or more convergence criteria were not satisfied";
+        }
+        out.set("acceptance", std::move(acc_out));
+        out.set("outcome", json::Value::string(outcome));
+        out.set("reason", json::Value::string(reason));
+        print_json(out, pretty);
+        return outcome == "pass" ? 0 : 1;
+    } catch (const job::JobException& e) {
+        print_json(job::error_json(e.failure), pretty);
+        return e.failure.exit_code;
+    } catch (const std::exception& e) {
+        job::JobFailure f{"io_error", e.what(), "manifest", "", 7};
+        print_json(job::error_json(f), pretty);
+        return 7;
     }
 }
 

@@ -412,8 +412,15 @@ struct Value {
     }
 
     static Value parse_file(const std::string& path) {
+        constexpr long long MAX_JSON_FILE_BYTES = 512LL * 1024LL * 1024LL;
         std::ifstream f(path, std::ios::binary);
         if (!f.is_open()) throw std::runtime_error("cannot open JSON file: " + path);
+        f.seekg(0, std::ios::end);
+        const long long size = static_cast<long long>(f.tellg());
+        if (size > MAX_JSON_FILE_BYTES) {
+            throw std::runtime_error("JSON file exceeds 512 MB safety limit: " + path);
+        }
+        f.seekg(0, std::ios::beg);
         std::ostringstream ss;
         ss << f.rdbuf();
         return parse(ss.str());

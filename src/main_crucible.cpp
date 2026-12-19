@@ -442,10 +442,10 @@ int dispatch(int argc, char* argv[]) {
         return 0;
     }
     if (cmd == "bench") return run_bench(argc, argv);
-    if (cmd == "status" || cmd == "convergence") {
+    if (cmd == "status") {
         job::fail(4, "not_supported", cmd,
                   "command '" + cmd + "' is planned and not available yet",
-                  "use capabilities or vv for available checks; convergence study with GCI remains planned");
+                  "use capabilities or progress/status files for available checks");
     }
 
     ParsedFlags pf = parse_cli_flags(argc, argv, 2);
@@ -490,6 +490,11 @@ int dispatch(int argc, char* argv[]) {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "run", "check requires a run directory or result.json path");
         return cli::check_command(pf.positional, pf.pretty);
+    }
+    if (cmd == "convergence") {
+        if (pf.positional.empty())
+            job::fail(2, "usage_error", "manifest", "convergence requires a manifest JSON path");
+        return cli::convergence_command(pf.positional, pf.pretty);
     }
     if (cmd == "report") {
         if (pf.positional.empty())
