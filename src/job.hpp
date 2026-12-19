@@ -235,6 +235,7 @@ struct Job {
     IntegrationType integration = IntegrationType::FULL;
     BCEnforcement bc_mode = BCEnforcement::ELIMINATION;
     LinearSolverType solver = LinearSolverType::AUTO;
+    std::string solver_backend = "builtin";
     preconditioners::PreconditionerType prec = preconditioners::PreconditionerType::JACOBI;
     int cg_max_iter = 10000;
     double cg_tol = 1e-10;
@@ -329,7 +330,7 @@ inline Job load_job(const std::string& job_path) {
     check_allowed(root, "job",
                   {"schema_version", "name", "description", "mesh", "units", "analysis",
                    "material", "volume_materials", "plane", "integration", "bc", "solver",
-                   "preconditioner", "cg_max_iter", "cg_tol", "modal_modes", "heat_source",
+                   "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes", "heat_source",
                    "boundary_conditions", "resources", "output_dir", "overwrite", "vtk",
                    "experimental", "verification", "acceptance_criteria"});
 
@@ -498,6 +499,22 @@ inline Job load_job(const std::string& job_path) {
     else if (solver_s == "cg") j.solver = LinearSolverType::CG;
     else fail(3, "schema_error", "job.solver", "unknown solver '" + solver_s + "'",
               allowed_hint({"auto", "cholesky", "eigen", "cg"}));
+
+    j.solver_backend = opt_string(root, "solver_backend", "job", "builtin");
+    if (j.solver_backend != "builtin") {
+        if (j.analysis != "static") {
+            fail(4, "validation_error", "job.solver_backend",
+                 "solver_backend '" + j.solver_backend + "' is supported for static analysis only",
+                 "omit solver_backend or use builtin for " + j.analysis + " analysis");
+        }
+        if (!solver_backend::available(j.solver_backend)) {
+            std::vector<std::string> avail = {"builtin"};
+            for (const auto& info : solver_backend::list()) avail.push_back(info.name);
+            fail(4, "validation_error", "job.solver_backend",
+                 "solver backend '" + j.solver_backend + "' is not available in this build",
+                 "available backends: " + list_keys(avail));
+        }
+    }
 
     const std::string prec_s = opt_string(root, "preconditioner", "job", "jacobi");
     if (prec_s == "jacobi") j.prec = preconditioners::PreconditionerType::JACOBI;
@@ -1304,6 +1321,7 @@ inline ThermalBCs resolve_thermal_bcs(const Job& j, const Mesh& m) {
 inline fea::SolverConfig solver_config_for(const Job& j) {
     fea::SolverConfig cfg;
     cfg.solver = j.solver;
+    cfg.backend = j.solver_backend;
     cfg.prec = j.prec;
     cfg.bc_mode = j.bc_mode;
     cfg.integration = j.integration;
@@ -1385,6 +1403,10 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
                                                   : LinearSolverType::CG;
             }
         }
+        if (j.solver_backend != "builtin") {
+            // Direct plugin backends use the direct factor memory estimate.
+            p.solver = LinearSolverType::EIGEN_LDLT;
+        }
     }
 
     p.peak_bytes = p.est.peak_bytes(p.solver, p.budget.threads);
@@ -1421,6 +1443,7 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
     solver.set("preconditioner", json::Value::string(
         (j.analysis == "modal") ? "n/a (subspace iteration)"
                                 : preconditioners::preconditioner_name(p.prec)));
+    solver.set("backend", json::Value::string(j.solver_backend));
     out.set("solver", std::move(solver));
 
     json::Value res = json::Value::object();

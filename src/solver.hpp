@@ -119,6 +119,7 @@ struct CGSolver {
 
         // z = M^{-1} * r
         M.apply(r, z);
+        #pragma omp parallel for schedule(static) if(n >= 4096)
         for (int i = 0; i < n; ++i) p[i] = z[i];
 
         double rz = 0.0;
@@ -142,12 +143,13 @@ struct CGSolver {
 
             const double alpha = rz / pKp;
 
-            double r_norm_sq = 0.0;
+            #pragma omp parallel for schedule(static) if(n >= 4096)
             for (int i = 0; i < n; ++i) {
                 x[i] += alpha * p[i];
                 r[i] -= alpha * Kp[i];
-                r_norm_sq += r[i] * r[i];
             }
+            double r_norm_sq = 0.0;
+            for (int i = 0; i < n; ++i) r_norm_sq += r[i] * r[i];
             const double r_norm = std::sqrt(r_norm_sq);
 
             result.iterations = iter + 1;
@@ -166,6 +168,7 @@ struct CGSolver {
             for (int i = 0; i < n; ++i) rz_new += r[i] * z[i];
 
             const double beta = (std::abs(rz) > 1e-300) ? (rz_new / rz) : 0.0;
+            #pragma omp parallel for schedule(static) if(n >= 4096)
             for (int i = 0; i < n; ++i) {
                 p[i] = z[i] + beta * p[i];
             }

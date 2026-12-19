@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <stdexcept>
 #include <cmath>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 // ==========================================================================
 // SPARSE MATRIX -- COO (assembly) and CSR (solve) formats
@@ -86,53 +89,81 @@ struct COOMatrix {
         val.push_back(v);
     }
 
-    // Convert to CSR by sorting and compressing duplicates.
-    // One sorted entry buffer and one merge pass; no whole-matrix copies.
+    // Convert to CSR by bucketing entries by row and sorting each row
+    // independently. Duplicate summation is ordered by original entry index,
+    // so the compressed matrix is identical for any thread count.
     CSRMatrix to_csr() const {
-        struct Entry {
-            int row;
-            int col;
-            double val;
-        };
-        const int nnz = static_cast<int>(val.size());
-        std::vector<Entry> entries;
-        entries.reserve(nnz);
-        for (int k = 0; k < nnz; ++k) {
-            entries.push_back({row[k], col[k], val[k]});
-        }
-
-        std::sort(entries.begin(), entries.end(),
-                  [](const Entry& a, const Entry& b) {
-                      if (a.row != b.row) return a.row < b.row;
-                      return a.col < b.col;
-                  });
-
         CSRMatrix csr;
         csr.nrows = nrows;
-        csr.values.reserve(nnz);
-        csr.col_ind.reserve(nnz);
         csr.row_ptr.assign(nrows + 1, 0);
+        const size_t nnz = val.size();
+        if (nrows <= 0 || nnz == 0) return csr;
 
-        int cur_row = -1;
-        int prev_c = -1;
-        for (const Entry& e : entries) {
-            if (e.row != cur_row) {
-                for (int rr = cur_row + 1; rr <= e.row; ++rr) {
-                    csr.row_ptr[rr] = static_cast<int>(csr.values.size());
-                }
-                cur_row = e.row;
-                prev_c = -1;
-            }
-            if (e.col == prev_c) {
-                csr.values.back() += e.val;
-            } else {
-                csr.values.push_back(e.val);
-                csr.col_ind.push_back(e.col);
-                prev_c = e.col;
-            }
+        for (size_t k = 0; k < nnz; ++k) {
+            const int r = row[k];
+            if (r >= 0 && r < nrows) csr.row_ptr[r + 1]++;
         }
-        for (int rr = cur_row + 1; rr <= nrows; ++rr) {
-            csr.row_ptr[rr] = static_cast<int>(csr.values.size());
+        for (int i = 0; i < nrows; ++i) csr.row_ptr[i + 1] += csr.row_ptr[i];
+        const std::vector<int> old_ptr = csr.row_ptr;
+
+        struct Entry {
+            double val;
+            int col;
+            int ord;  // row-local original order for deterministic duplicate sums
+        };
+        std::vector<Entry> tmp(static_cast<size_t>(old_ptr[nrows]));
+        std::vector<int> cursor(old_ptr.begin(), old_ptr.end() - 1);
+        for (size_t k = 0; k < nnz; ++k) {
+            const int r = row[k];
+            if (r < 0 || r >= nrows) continue;
+            const int pos = cursor[static_cast<size_t>(r)]++;
+            tmp[static_cast<size_t>(pos)] = {val[k], col[k], pos - old_ptr[static_cast<size_t>(r)]};
+        }
+
+        std::vector<int> unique_counts(static_cast<size_t>(nrows), 0);
+        #pragma omp parallel for schedule(static) if(nrows >= 512)
+        for (int r = 0; r < nrows; ++r) {
+            const int start = old_ptr[static_cast<size_t>(r)];
+            const int end = old_ptr[static_cast<size_t>(r + 1)];
+            if (start == end) continue;
+            std::sort(tmp.begin() + start, tmp.begin() + end,
+                      [](const Entry& a, const Entry& b) {
+                          if (a.col != b.col) return a.col < b.col;
+                          return a.ord < b.ord;
+                      });
+            int out = start;
+            for (int k = start; k < end;) {
+                const int c = tmp[static_cast<size_t>(k)].col;
+                double sum = tmp[static_cast<size_t>(k)].val;
+                int kk = k + 1;
+                while (kk < end && tmp[static_cast<size_t>(kk)].col == c) {
+                    sum += tmp[static_cast<size_t>(kk)].val;
+                    ++kk;
+                }
+                tmp[static_cast<size_t>(out)].col = c;
+                tmp[static_cast<size_t>(out)].val = sum;
+                ++out;
+                k = kk;
+            }
+            unique_counts[static_cast<size_t>(r)] = out - start;
+        }
+
+        csr.row_ptr.assign(nrows + 1, 0);
+        for (int r = 0; r < nrows; ++r) {
+            csr.row_ptr[r + 1] = csr.row_ptr[r] + unique_counts[static_cast<size_t>(r)];
+        }
+        const int new_nnz = csr.row_ptr[nrows];
+        csr.values.resize(static_cast<size_t>(new_nnz));
+        csr.col_ind.resize(static_cast<size_t>(new_nnz));
+        #pragma omp parallel for schedule(static) if(nrows >= 512)
+        for (int r = 0; r < nrows; ++r) {
+            const int dst = csr.row_ptr[r];
+            const int src = old_ptr[static_cast<size_t>(r)];
+            const int count = unique_counts[static_cast<size_t>(r)];
+            for (int j = 0; j < count; ++j) {
+                csr.values[static_cast<size_t>(dst + j)] = tmp[static_cast<size_t>(src + j)].val;
+                csr.col_ind[static_cast<size_t>(dst + j)] = tmp[static_cast<size_t>(src + j)].col;
+            }
         }
         return csr;
     }

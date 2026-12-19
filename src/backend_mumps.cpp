@@ -1,0 +1,113 @@
+#include "solver_backend.hpp"
+#ifdef CRUCIBLE_HAS_MUMPS
+#include <dmumps_c.h>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+class MumpsFactor : public solver_backend::Factor {
+public:
+    ~MumpsFactor() override {
+        if (initialized_) {
+            id_.job = -2;
+            dmumps_c(&id_);
+        }
+    }
+
+    void factor(const CSRMatrix& K) override {
+        if (K.nrows <= 0) throw std::runtime_error("mumps backend: empty matrix");
+        n_ = K.nrows;
+        std::memset(&id_, 0, sizeof(id_));
+        std::memset(icntl_, 0, sizeof(icntl_));
+        std::memset(cntl_, 0, sizeof(cntl_));
+        irn_.clear();
+        jcn_.clear();
+        a_.clear();
+        irn_.reserve(K.values.size());
+        jcn_.reserve(K.values.size());
+        a_.reserve(K.values.size());
+        for (int i = 0; i < K.nrows; ++i) {
+            for (int k = K.row_ptr[static_cast<size_t>(i)];
+                 k < K.row_ptr[static_cast<size_t>(i + 1)]; ++k) {
+                irn_.push_back(i + 1);
+                jcn_.push_back(K.col_ind[static_cast<size_t>(k)] + 1);
+                a_.push_back(K.values[static_cast<size_t>(k)]);
+            }
+        }
+        rhs_.assign(static_cast<size_t>(n_), 0.0);
+        id_.comm_fortran = -987654;  // sequential build
+        id_.sym = 2;                 // symmetric positive definite
+        id_.par = 1;
+        id_.n = n_;
+        id_.nz = static_cast<int>(a_.size());
+        id_.nrhs = 1;
+        id_.lrhs = n_;
+        id_.icntl = icntl_;
+        id_.cntl = cntl_;
+        id_.irn = irn_.data();
+        id_.jcn = jcn_.data();
+        id_.a = a_.data();
+        id_.rhs = rhs_.data();
+        id_.job = -1;
+        dmumps_c(&id_);
+        icntl_[0] = -1;
+        icntl_[1] = -1;
+        icntl_[2] = -1;
+        icntl_[3] = 0;
+        id_.job = 4;  // analysis and factorization
+        dmumps_c(&id_);
+        if (id_.info && id_.info[0] != 0) {
+            id_.job = -2;
+            dmumps_c(&id_);
+            initialized_ = false;
+            throw std::runtime_error("mumps backend factorization failed (info[0]=" +
+                                     std::to_string(id_.info[0]) + ")");
+        }
+        initialized_ = true;
+    }
+
+    std::vector<double> solve(const std::vector<double>& b) override {
+        if (static_cast<int>(b.size()) != n_) {
+            throw std::runtime_error("mumps backend dimension mismatch");
+        }
+        if (!initialized_) throw std::runtime_error("mumps backend is not factored");
+        for (int i = 0; i < n_; ++i) rhs_[static_cast<size_t>(i)] = b[static_cast<size_t>(i)];
+        id_.rhs = rhs_.data();
+        id_.job = 3;  // solve
+        dmumps_c(&id_);
+        if (id_.info && id_.info[0] != 0) {
+            throw std::runtime_error("mumps backend solve failed (info[0]=" +
+                                     std::to_string(id_.info[0]) + ")");
+        }
+        return rhs_;
+    }
+
+private:
+    DMUMPS_STRUC_C id_{};
+    MUMPS_INT icntl_[60]{};
+    double cntl_[15]{};
+    std::vector<MUMPS_INT> irn_;
+    std::vector<MUMPS_INT> jcn_;
+    std::vector<double> a_;
+    std::vector<double> rhs_;
+    int n_ = 0;
+    bool initialized_ = false;
+};
+
+std::unique_ptr<solver_backend::Factor> make_mumps() {
+    return std::make_unique<MumpsFactor>();
+}
+
+}  // namespace
+
+void register_mumps_backend() {
+    solver_backend::Info info;
+    info.name = "mumps";
+    info.license = "CeCILL-C (optional external library; not bundled)";
+    info.determinism = "dynamic multifrontal scheduling and threaded BLAS may change rounding; fixed ordering and thread policy required for bitwise hashes";
+    info.threaded = true;
+    solver_backend::register_backend(info, &make_mumps);
+}
+#endif

@@ -54,6 +54,17 @@ CLI contract versions are tracked separately in `crucible capabilities`.
   tests.
 - MCP tool responses now return a single JSON payload in `content[0].text`
   instead of duplicating it in `structuredContent`.
+- Parallel deterministic COO to CSR compression by row; parallel Jacobi/block
+  Jacobi apply, CG vector updates and Dirichlet elimination; thread-count hash
+  equality retained.
+- Optional solver backend plugin ABI with CHOLMOD and MUMPS adapters built only
+  when their headers and libraries are found (`CRUCIBLE_ENABLE_CHOLMOD`,
+  `CRUCIBLE_ENABLE_MUMPS` default ON); job field `solver_backend` for static
+  analysis; backend license and determinism metadata in capabilities.
+- Added `scripts/benchmark_scale.py` and CI scale coverage for 217k DOF T10
+  and H8 static, 147k DOF thermal and 95k DOF modal max-profile; modal V&V
+  scope documents the validated 56k free-DOF benchmark and budget-bound
+  rejection of larger unvalidated models.
 
 ### Added
 - `capabilities --all` and `--section <name>[,<name>]`; the default

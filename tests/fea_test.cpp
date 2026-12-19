@@ -3819,6 +3819,52 @@ static std::string json_node_array(const std::vector<int>& ids) {
     return s;
 }
 
+TEST(H8ContractTest, StaticFieldsHashIsEqualAcrossThreadCounts) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("h8_threads");
+    auto m = mesh::generate_structured_hex(1.0, 0.25, 0.1, 24, 8, 4);
+    m.dim = 3;
+    m.mat = Material::steel();
+    set_dimension(3);
+    postprocess::write_mesh_json((fs::path(dir) / "h8.json").string(), m);
+
+    std::vector<int> fixed, load;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12 &&
+            std::abs(m.nodes[i].y - 0.25) < 1e-12 &&
+            std::abs(m.nodes[i].z) < 1e-12) load.push_back(i);
+    }
+    ASSERT_FALSE(fixed.empty());
+    ASSERT_FALSE(load.empty());
+    {
+        std::ofstream f(fs::path(dir) / "h8_static.json");
+        f << "{\"schema_version\":1,\"name\":\"h8_threads\",\"mesh\":\"h8.json\","
+             "\"units\":\"SI\",\"analysis\":\"static\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800},"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "},{\"type\":\"force\",\"nodes\":"
+          << json_node_array(load) << ",\"components\":[0,0,-1000]}],"
+             "\"vtk\":false}";
+    }
+    std::string hash1, hash4;
+    for (int threads : {1, 4}) {
+        cli::CliOverrides ov;
+        ov.has_out = true;
+        ov.out_dir = fs::path(dir) / ("run_t" + std::to_string(threads));
+        ov.overwrite = true;
+        ov.threads = threads;
+        auto [rc, out] = run_cli_job_capture((fs::path(dir) / "h8_static.json").string(), ov);
+        ASSERT_EQ(rc, 0) << out;
+        json::Value jout = json::Value::parse(out);
+        ASSERT_EQ(jout.at("verdict").as_string(), "verified");
+        if (threads == 1) hash1 = jout.at("fields_hash").as_string();
+        else hash4 = jout.at("fields_hash").as_string();
+    }
+    EXPECT_EQ(hash1, hash4);
+    fs::remove_all(dir);
+}
+
 TEST(H8ContractTest, StaticJobVerifiesAndUnsupportedAnalysesReject) {
     namespace fs = std::filesystem;
     std::string dir = test_tmp_dir("h8_contract");
@@ -4303,6 +4349,22 @@ TEST(ModalDiagnosticsTest, ReportsConvergenceAndChecksRigidModes) {
     }
     EXPECT_TRUE(rigid_fail);
     EXPECT_TRUE(subspace_fail);
+}
+
+TEST(ModalDiagnosticsTest, LargeModalIsRejectedByBudgetBeforeSolving) {
+    Mesh m;
+    m.dim = 3;
+    m.nodes.resize(72369);
+    m.tet10_elements.resize(49152);
+    job::Job j;
+    j.analysis = "modal";
+    j.material = Material::steel();
+    j.profile = runtime::Profile::BALANCED;
+    auto p = job::plan_job(j, m);
+    EXPECT_EQ(p.solver, LinearSolverType::EIGEN_LDLT);
+    EXPECT_FALSE(p.fits);
+    EXPECT_FALSE(p.allowed);
+    EXPECT_EQ(p.verdict, "over_budget");
 }
 
 TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
@@ -4967,6 +5029,82 @@ TEST(ContractBudgetTest, PayloadBudgetsAndSingleCopyMcp) {
     EXPECT_EQ(dump.find("structuredContent"), std::string::npos);
     EXPECT_NE(dump.find("\"content\""), std::string::npos);
     EXPECT_LT(dump.size(), 2000u);
+}
+
+namespace {
+class TestDenseBackendFactor : public solver_backend::Factor {
+public:
+    void factor(const CSRMatrix& K) override {
+        k_ = K;
+        chol_.factor(DenseMatrix::from_csr(K));
+    }
+    std::vector<double> solve(const std::vector<double>& b) override {
+        return chol_.solve(b);
+    }
+private:
+    CSRMatrix k_;
+    CholeskySolver chol_;
+};
+std::unique_ptr<solver_backend::Factor> make_test_dense_backend() {
+    return std::make_unique<TestDenseBackendFactor>();
+}
+}  // namespace
+
+TEST(SolverBackendTest, PluginRegistrationSolveAndValidation) {
+    solver_backend::Info info;
+    info.name = "test_dense";
+    info.license = "test";
+    info.determinism = "dense deterministic";
+    info.threaded = false;
+    solver_backend::register_backend(info, &make_test_dense_backend);
+    ASSERT_TRUE(solver_backend::available("test_dense"));
+
+    auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+    m.mat = Material::steel();
+    m.mat.t = 0.01;
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    m.neumann.push_back({static_cast<int>(m.nodes.size()) - 1, 1, -100.0});
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.backend = "test_dense";
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    auto res = fea::solve(m, cfg);
+    EXPECT_EQ(res.backend_used, "test_dense");
+    EXPECT_EQ(res.displacement.size(), static_cast<size_t>(m.num_dofs()));
+    EXPECT_TRUE(std::isfinite(res.displacement[static_cast<size_t>(m.dof_index(m.num_nodes() - 1, 1))]));
+    try {
+        (void)solver_backend::create("definitely_missing");
+        FAIL() << "missing backend must throw";
+    } catch (const std::runtime_error&) {
+    }
+
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("backend");
+    {
+        std::ofstream f(fs::path(dir) / "job.json");
+        f << "{\"schema_version\":1,\"name\":\"bad_backend\",\"mesh\":\"missing.msh\","
+             "\"units\":\"SI\",\"analysis\":\"static\",\"solver_backend\":\"definitely_missing\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"all\":true}]}";
+    }
+    try {
+        (void)job::load_job((fs::path(dir) / "job.json").string());
+        FAIL() << "unavailable backend must be rejected";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 4);
+        EXPECT_EQ(e.failure.field, "job.solver_backend");
+    }
+    fs::remove_all(dir);
+    EXPECT_TRUE(solver_backend::unregister_backend("test_dense"));
 }
 
 // ==========================================================================

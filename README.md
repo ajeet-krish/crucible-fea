@@ -51,8 +51,11 @@ repository: https://github.com/ajeet-krish/FEA-studies
 - Steady-state thermal analysis: 2D Q4 and 3D T10 conduction with nodal and
   surface heat flux, convection and heat generation.
 - Solver backends: optional Eigen sparse LDLT direct backend, dense Cholesky,
-  and preconditioned CG with Jacobi, SSOR, IC(0) and Block Jacobi. Grid size
-  memory is estimated with `plan` before solving.
+  preconditioned CG with Jacobi, SSOR, IC(0) and Block Jacobi, plus an optional
+  plugin boundary for external CHOLMOD and MUMPS direct libraries when found at
+  build time (never bundled). Parallel deterministic CSR compression and
+  vector, Jacobi and block-Jacobi updates preserve thread-count hash equality.
+  Grid size memory is estimated with `plan` before solving.
 - Meshes: Gmsh ASCII v4.x `.msh` and mesh `.json`. Unsupported or skipped
   elements are reported and fail validation for stable analyses.
 - Units: SI is canonical and default. Static and modal jobs may declare
@@ -155,7 +158,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               127 Google Test checks (kernel, verification, contract, plots, MCP)
+tests/               130 Google Test checks (kernel, verification, contract, plots, MCP)
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference

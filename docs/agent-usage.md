@@ -417,6 +417,14 @@ change, monotonic and oscillatory flags, level results and criteria margins.
 - 2D thermal is Q4 only; 3D thermal is T10 only; modal is Q4/T4/T10 only.
 - Unsupported Gmsh element types are reported and fail validation.
 - `pressure`/`traction` need triangular boundary faces from T4/T10 meshes.
+- Optional solver backend plugins: set `solver_backend` to `builtin` (default),
+  `cholmod` or `mumps` for static analysis when the corresponding external
+  library was found at build time (`CRUCIBLE_ENABLE_CHOLMOD` and
+  `CRUCIBLE_ENABLE_MUMPS` default ON). Plugins are not bundled; their license
+  and determinism class appear in `capabilities.backends.solver_plugins`.
+  Plan memory for plugin backends uses the direct-factor estimate. Modal jobs
+  above about 56k free DOF require plan memory budget approval and remain
+  outside the validated scope until shift-invert is implemented.
 - Artifact archive packaging and additional unit systems are planned P1.
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
   remain internal source notes and are not installed as public headers; the

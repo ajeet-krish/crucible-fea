@@ -16,6 +16,8 @@ if(_crucible_top_level AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPE
 endif()
 
 option(CRUCIBLE_ENABLE_EIGEN "Enable Eigen3 sparse direct LDLT backend" ON)
+option(CRUCIBLE_ENABLE_CHOLMOD "Build optional CHOLMOD solver backend plugin when found" ON)
+option(CRUCIBLE_ENABLE_MUMPS "Build optional MUMPS solver backend plugin when found" ON)
 option(CRUCIBLE_BUILD_CLI "Build the crucible CLI executable" ${_crucible_top_level})
 option(CRUCIBLE_BUILD_TESTS "Build Google Test suite and CTest targets" ${_crucible_top_level})
 
@@ -88,6 +90,7 @@ set(FEA_HEADERS
   src/resource_estimate.hpp
   src/runtime.hpp
   src/solver.hpp
+  src/solver_backend.hpp
   src/sparse.hpp
   src/thermal.hpp
   src/thermal_3d.hpp
@@ -96,8 +99,53 @@ set(FEA_HEADERS
   src/vv.hpp
 )
 
-add_library(crucible_fea STATIC src/crucible_fea.cpp ${FEA_HEADERS})
+set(CRUCIBLE_BACKEND_SOURCES src/solver_backend.cpp)
+set(CRUCIBLE_CHOLMOD_FOUND OFF)
+set(CRUCIBLE_MUMPS_FOUND OFF)
+if(CRUCIBLE_ENABLE_CHOLMOD AND CRUCIBLE_HAS_EIGEN)
+  find_path(CHOLMOD_INCLUDE_DIR NAMES cholmod.h PATH_SUFFIXES suitesparse)
+  find_library(CHOLMOD_LIBRARY NAMES cholmod)
+  if(CHOLMOD_INCLUDE_DIR AND CHOLMOD_LIBRARY)
+    set(CRUCIBLE_CHOLMOD_FOUND ON)
+    list(APPEND CRUCIBLE_BACKEND_SOURCES src/backend_cholmod.cpp)
+  endif()
+endif()
+if(CRUCIBLE_ENABLE_MUMPS)
+  find_path(MUMPS_INCLUDE_DIR NAMES dmumps_c.h PATH_SUFFIXES mumps)
+  find_library(MUMPS_LIBRARY NAMES dmumps)
+  find_library(MUMPS_COMMON_LIBRARY NAMES mumps_common)
+  find_library(MUMPS_PORD_LIBRARY NAMES pord)
+  find_library(MUMPS_MPISEQ_LIBRARY NAMES mpiseq)
+  if(MUMPS_INCLUDE_DIR AND MUMPS_LIBRARY AND MUMPS_COMMON_LIBRARY)
+    set(CRUCIBLE_MUMPS_FOUND ON)
+    list(APPEND CRUCIBLE_BACKEND_SOURCES src/backend_mumps.cpp)
+  endif()
+endif()
+
+add_library(crucible_fea STATIC src/crucible_fea.cpp ${CRUCIBLE_BACKEND_SOURCES} ${FEA_HEADERS})
 add_library(crucible-fea::crucible_fea ALIAS crucible_fea)
+if(CRUCIBLE_CHOLMOD_FOUND)
+  message(STATUS "CrucibleFEA: optional CHOLMOD backend ENABLED")
+  target_compile_definitions(crucible_fea PRIVATE CRUCIBLE_HAS_CHOLMOD=1)
+  target_include_directories(crucible_fea PRIVATE ${CHOLMOD_INCLUDE_DIR})
+  target_link_libraries(crucible_fea PRIVATE ${CHOLMOD_LIBRARY})
+else()
+  message(STATUS "CrucibleFEA: optional CHOLMOD backend not built")
+endif()
+if(CRUCIBLE_MUMPS_FOUND)
+  message(STATUS "CrucibleFEA: optional MUMPS backend ENABLED")
+  target_compile_definitions(crucible_fea PRIVATE CRUCIBLE_HAS_MUMPS=1)
+  target_include_directories(crucible_fea PRIVATE ${MUMPS_INCLUDE_DIR})
+  target_link_libraries(crucible_fea PRIVATE ${MUMPS_LIBRARY} ${MUMPS_COMMON_LIBRARY})
+  if(MUMPS_PORD_LIBRARY)
+    target_link_libraries(crucible_fea PRIVATE ${MUMPS_PORD_LIBRARY})
+  endif()
+  if(MUMPS_MPISEQ_LIBRARY)
+    target_link_libraries(crucible_fea PRIVATE ${MUMPS_MPISEQ_LIBRARY})
+  endif()
+else()
+  message(STATUS "CrucibleFEA: optional MUMPS backend not built")
+endif()
 target_include_directories(crucible_fea PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crucible>)

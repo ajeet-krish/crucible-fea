@@ -86,6 +86,11 @@
       ],
       "default": "auto"
     },
+    "solver_backend": {
+      "type": "string",
+      "default": "builtin",
+      "description": "Optional direct factor backend name for static analysis. builtin uses the in-tree solvers; cholmod or mumps are available only when built with those optional external libraries. Plan memory uses the direct factor estimate; backend determinism is declared in capabilities.backends.solver_plugins."
+    },
     "preconditioner": {
       "enum": [
         "jacobi",

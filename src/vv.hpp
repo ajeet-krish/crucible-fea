@@ -70,7 +70,8 @@ inline json::Value pack_scope(const std::string& pack) {
             "linear elastic undamped free vibration",
             "consistent mass matrix",
             "no pre-stress, damping or forced response",
-            "SI units only"}));
+            "SI units only",
+            "validated modal benchmark to 56k free DOF; larger models require plan memory budget approval and remain unvalidated until shift-invert is added"}));
         return s;
     }
     if (pack == "vv-thermal-v1") {

@@ -250,10 +250,26 @@ inline json::Value make_object(std::initializer_list<std::pair<const char*, json
 // ------------------------------------------------------------------
 // capabilities / version
 // ------------------------------------------------------------------
+inline void add_solver_plugins_json(json::Value& caps) {
+    json::Value* backends = caps.find("backends");
+    if (!backends || !backends->is_object()) return;
+    json::Value plugins = json::Value::array();
+    for (const auto& info : solver_backend::list()) {
+        json::Value o = json::Value::object();
+        o.set("name", json::Value::string(info.name));
+        o.set("license", json::Value::string(info.license));
+        o.set("determinism", json::Value::string(info.determinism));
+        o.set("threaded", json::Value::boolean(info.threaded));
+        plugins.push(std::move(o));
+    }
+    backends->set("solver_plugins", std::move(plugins));
+}
+
 inline json::Value capabilities() {
     registry::validate_registry();
     json::Value caps = registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), false);
     caps.set("vv_packs", vv::packs_json());
+    add_solver_plugins_json(caps);
     return caps;
 }
 
@@ -261,6 +277,7 @@ inline json::Value capabilities_compact() {
     registry::validate_registry();
     json::Value caps = registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), true);
     caps.set("vv_packs", vv::packs_json());
+    add_solver_plugins_json(caps);
     return caps;
 }
 
@@ -1044,9 +1061,13 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                     auto res = fea::solve(m, cfg);
                     const bool is_cg = (res.solver_used == LinearSolverType::CG);
                     solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
-                    solver_obj.set("used", json::Value::string(resources::solver_name(res.solver_used)));
+                    solver_obj.set("used", json::Value::string(
+                        res.backend_used != "builtin" ? res.backend_used
+                                                      : resources::solver_name(res.solver_used)));
+                    solver_obj.set("backend", json::Value::string(res.backend_used));
                     solver_obj.set("preconditioner", json::Value::string(
-                        preconditioners::preconditioner_name(res.prec_used)));
+                        res.backend_used != "builtin" ? "n/a (plugin backend)"
+                                                      : preconditioners::preconditioner_name(res.prec_used)));
                     solver_obj.set("iterations", json::Value::number(res.cg_iterations));
                     solver_obj.set("converged", json::Value::boolean(is_cg ? res.cg_converged : true));
                     solver_obj.set("solve_time_ms", json::Value::number(res.solve_time_ms));

@@ -35,8 +35,10 @@ struct Jacobi {
     }
 
     void apply(const std::vector<double>& r, std::vector<double>& z) const {
-        for (size_t i = 0; i < r.size(); ++i) {
-            z[i] = d_inv[i] * r[i];
+        const int n = static_cast<int>(r.size());
+        #pragma omp parallel for schedule(static) if(n >= 4096)
+        for (int i = 0; i < n; ++i) {
+            z[static_cast<size_t>(i)] = d_inv[static_cast<size_t>(i)] * r[static_cast<size_t>(i)];
         }
     }
 };
@@ -449,6 +451,36 @@ struct BlockJacobi {
 
     mutable std::vector<double> x_buf;  // reusable solve buffer, max block_n
 
+    static void solve_block(const Block& blk, const std::vector<double>& r,
+                            std::vector<double>& xbuf, std::vector<double>& z) {
+        const int block_n = static_cast<int>(blk.global_dofs.size());
+        if (block_n == 0) return;
+        const double* LU = blk.K_dense.data();
+        const int* pivot = blk.pivot.data();
+        if (static_cast<int>(xbuf.size()) < block_n) xbuf.resize(static_cast<size_t>(block_n));
+
+        // Permuted right-hand side: x[i] = r[global[pivot[i]]]
+        for (int i = 0; i < block_n; ++i) {
+            xbuf[static_cast<size_t>(i)] = r[static_cast<size_t>(blk.global_dofs[static_cast<size_t>(pivot[i])])];
+        }
+        // Forward substitution (unit lower triangular L)
+        for (int i = 1; i < block_n; ++i) {
+            double sum = xbuf[static_cast<size_t>(i)];
+            for (int j = 0; j < i; ++j) sum -= LU[i * block_n + j] * xbuf[static_cast<size_t>(j)];
+            xbuf[static_cast<size_t>(i)] = sum;
+        }
+        // Back substitution (U)
+        for (int i = block_n - 1; i >= 0; --i) {
+            double sum = xbuf[static_cast<size_t>(i)];
+            for (int j = i + 1; j < block_n; ++j) sum -= LU[i * block_n + j] * xbuf[static_cast<size_t>(j)];
+            xbuf[static_cast<size_t>(i)] = sum / LU[i * block_n + i];
+        }
+        // Scatter back
+        for (int i = 0; i < block_n; ++i) {
+            z[static_cast<size_t>(blk.global_dofs[static_cast<size_t>(i)])] = xbuf[static_cast<size_t>(i)];
+        }
+    }
+
     // Allocation-free per apply after the first call.
     void apply(const std::vector<double>& r, std::vector<double>& z) const {
         const int total = static_cast<int>(z.size());
@@ -456,36 +488,23 @@ struct BlockJacobi {
         if (total == 0) return;
         std::fill(z.begin(), z.end(), 0.0);
 
+        if (overlap == 0 && blocks.size() >= 512) {
+            #pragma omp parallel
+            {
+                std::vector<double> local_buf;
+                #pragma omp for schedule(static)
+                for (int bi = 0; bi < static_cast<int>(blocks.size()); ++bi) {
+                    solve_block(blocks[static_cast<size_t>(bi)], r, local_buf, z);
+                }
+            }
+            return;
+        }
+
         size_t max_block = 0;
         for (const auto& blk : blocks) max_block = std::max(max_block, blk.global_dofs.size());
         if (x_buf.size() < max_block) x_buf.resize(max_block);
-
         for (const auto& blk : blocks) {
-            const int block_n = static_cast<int>(blk.global_dofs.size());
-            if (block_n == 0) continue;
-            const double* LU = blk.K_dense.data();
-            const int* pivot = blk.pivot.data();
-
-            // Permuted right-hand side: x[i] = r[global[pivot[i]]]
-            for (int i = 0; i < block_n; ++i) {
-                x_buf[i] = r[blk.global_dofs[pivot[i]]];
-            }
-            // Forward substitution (unit lower triangular L)
-            for (int i = 1; i < block_n; ++i) {
-                double sum = x_buf[i];
-                for (int j = 0; j < i; ++j) sum -= LU[i * block_n + j] * x_buf[j];
-                x_buf[i] = sum;
-            }
-            // Back substitution (U)
-            for (int i = block_n - 1; i >= 0; --i) {
-                double sum = x_buf[i];
-                for (int j = i + 1; j < block_n; ++j) sum -= LU[i * block_n + j] * x_buf[j];
-                x_buf[i] = sum / LU[i * block_n + i];
-            }
-            // Scatter back
-            for (int i = 0; i < block_n; ++i) {
-                z[blk.global_dofs[i]] = x_buf[i];
-            }
+            solve_block(blk, r, x_buf, z);
         }
     }
 };

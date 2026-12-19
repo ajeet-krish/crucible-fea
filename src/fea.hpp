@@ -2,6 +2,7 @@
 #include "fea_types.hpp"
 #include "runtime.hpp"
 #include "resource_estimate.hpp"
+#include "solver_backend.hpp"
 #include "elements.hpp"
 #include "elements_3d.hpp"
 #include "locking_mitigation.hpp"
@@ -390,18 +391,19 @@ inline void apply_dirichlet_elimination(
         }
     }
 
+    #pragma omp parallel for schedule(static) if(ndof >= 4096)
     for (int i = 0; i < ndof; ++i) {
-        if (is_constrained[i]) {
-            for (int k = K.row_ptr[i]; k < K.row_ptr[i + 1]; ++k) {
-                K.values[k] = (K.col_ind[k] == i) ? 1.0 : 0.0;
+        if (is_constrained[static_cast<size_t>(i)]) {
+            for (int k = K.row_ptr[static_cast<size_t>(i)]; k < K.row_ptr[static_cast<size_t>(i + 1)]; ++k) {
+                K.values[static_cast<size_t>(k)] = (K.col_ind[static_cast<size_t>(k)] == i) ? 1.0 : 0.0;
             }
-            f[i] = prescribed[i];
+            f[static_cast<size_t>(i)] = prescribed[static_cast<size_t>(i)];
         } else {
-            for (int k = K.row_ptr[i]; k < K.row_ptr[i + 1]; ++k) {
-                int j = K.col_ind[k];
-                if (is_constrained[j]) {
-                    f[i] -= K.values[k] * prescribed[j];
-                    K.values[k] = 0.0;
+            for (int k = K.row_ptr[static_cast<size_t>(i)]; k < K.row_ptr[static_cast<size_t>(i + 1)]; ++k) {
+                int j = K.col_ind[static_cast<size_t>(k)];
+                if (is_constrained[static_cast<size_t>(j)]) {
+                    f[static_cast<size_t>(i)] -= K.values[static_cast<size_t>(k)] * prescribed[static_cast<size_t>(j)];
+                    K.values[static_cast<size_t>(k)] = 0.0;
                 }
             }
         }
@@ -416,6 +418,7 @@ struct SolverConfig {
     preconditioners::PreconditionerType prec = preconditioners::PreconditionerType::JACOBI;
     BCEnforcement bc_mode = BCEnforcement::ELIMINATION;
     IntegrationType integration = IntegrationType::FULL;
+    std::string backend = "builtin";  // builtin or optional plugin backend name
     int cg_max_iter = 10000;
     double cg_tol = 1e-10;
     bool verbose = true;
@@ -462,6 +465,7 @@ struct SolveResult {
     double setup_time_ms = 0.0;
     double solve_only_time_ms = 0.0;
     double postprocess_time_ms = 0.0;
+    std::string backend_used = "builtin";
 };
 
 // Shared auto preconditioner policy used by plan and solve.
@@ -563,8 +567,23 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     auto final_prec = prec_type;
     double setup_time_ms = 0.0;
     double solve_only_time_ms = 0.0;
+    std::string backend_used = "builtin";
 
-    if (chosen == LinearSolverType::EIGEN_LDLT) {
+    if (!config.backend.empty() && config.backend != "builtin") {
+        backend_used = config.backend;
+        if (config.verbose) {
+            std::cout << "Solving with optional backend " << config.backend << "..." << std::endl;
+        }
+        auto factor = solver_backend::create(config.backend);
+        const auto ts = std::chrono::high_resolution_clock::now();
+        factor->factor(K_csr);
+        const auto tt = std::chrono::high_resolution_clock::now();
+        runtime::check_interrupt_now();
+        u = factor->solve(f);
+        const auto te = std::chrono::high_resolution_clock::now();
+        setup_time_ms = ms_between(ts, tt);
+        solve_only_time_ms = ms_between(tt, te);
+    } else if (chosen == LinearSolverType::EIGEN_LDLT) {
         if (config.verbose) std::cout << "Solving with Eigen SimplicialLDLT..." << std::endl;
         EigenLDLTFactor factor;
         const auto ts = std::chrono::high_resolution_clock::now();
@@ -722,7 +741,7 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
     return { u, stresses, K_csr, f, cg_iters, solve_time, cg_conv, final_prec,
              chosen, peak_bytes / (1024LL * 1024LL), est.dofs, std::move(reactions),
              assembly_time_ms, csr_time_ms, setup_time_ms, solve_only_time_ms,
-             postprocess_time_ms };
+             postprocess_time_ms, backend_used };
 }
 
 inline SolveResult solve(Mesh& m, bool use_cg = false,

@@ -38,6 +38,9 @@ jobs:
           python3 -m pip install --quiet tiktoken
           python3 scripts/measure_agent_tokens.py --check --require-tokens
 
+      - name: Scale benchmark smoke
+        run: python3 scripts/benchmark_scale.py
+
       - name: Example job smoke test
         run: |
           ./build/crucible capabilities > build/capabilities.json
