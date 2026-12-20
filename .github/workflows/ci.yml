@@ -64,3 +64,26 @@ jobs:
           test -f build/install/include/crucible/fea.hpp
           test -f build/install/include/crucible/crucible_c.h
           test -x build/install/bin/crucible
+
+  backends:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenMP, Eigen3, SuiteSparse, sequential MUMPS and BLAS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libomp-dev libeigen3-dev libsuitesparse-dev libmumps-seq-dev libopenblas-dev
+
+      - name: Configure with required CHOLMOD and MUMPS backends
+        run: cmake -B build-backends -DCMAKE_BUILD_TYPE=Release -DCRUCIBLE_ENABLE_CHOLMOD=ON -DCRUCIBLE_ENABLE_MUMPS=ON -DCRUCIBLE_REQUIRE_BACKENDS=ON
+
+      - name: Build
+        run: cmake --build build-backends --parallel
+
+      - name: Test
+        run: ctest --test-dir build-backends --output-on-failure
+
+      - name: Verify backend plugins are registered
+        run: |
+          ./build-backends/crucible capabilities | python3 -c "import json, sys; names = {p['name'] for p in json.load(sys.stdin)['backends']['solver_plugins']}; assert {'cholmod', 'mumps'} <= names, names; print('optional solver plugins:', sorted(names))"

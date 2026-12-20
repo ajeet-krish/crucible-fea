@@ -5354,6 +5354,67 @@ TEST(SchemaDriftTest, SchemaLoaderRegistryAndDocsStayAligned) {
     }
 }
 
+
+TEST(ExternalBackendTest, AvailableExternalBackendsSolveSpdSystem) {
+    int exercised = 0;
+    for (const char* name : {"cholmod", "mumps"}) {
+        if (!solver_backend::available(name)) continue;
+        ++exercised;
+
+        bool found_info = false;
+        for (const auto& info : solver_backend::list()) {
+            if (info.name != name) continue;
+            found_info = true;
+            EXPECT_FALSE(info.license.empty());
+            EXPECT_FALSE(info.determinism.empty());
+        }
+        EXPECT_TRUE(found_info);
+
+        auto m = mesh::generate_structured_quad(1.0, 0.25, 8, 2);
+        m.mat = Material::steel();
+        m.plane = PlaneType::STRESS;
+        for (int i = 0; i < m.num_nodes(); ++i) {
+            if (std::abs(m.nodes[i].x) < 1e-12) {
+                m.dirichlet.push_back({i, 0, 0.0});
+                m.dirichlet.push_back({i, 1, 0.0});
+            }
+        }
+        m.neumann.push_back({static_cast<int>(m.nodes.size()) - 1, 1, -100.0});
+
+        fea::SolverConfig ref_cfg;
+        ref_cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+        ref_cfg.verbose = false;
+        ref_cfg.threads = 1;
+        ref_cfg.memory_budget_mb = 512;
+        ref_cfg.wall_timeout_s = 60.0;
+        auto ref = fea::solve(m, ref_cfg);
+
+        fea::SolverConfig plugin_cfg = ref_cfg;
+        plugin_cfg.backend = name;
+        auto res = fea::solve(m, plugin_cfg);
+        EXPECT_EQ(res.backend_used, name);
+        ASSERT_EQ(res.displacement.size(), ref.displacement.size());
+        double max_ref = 0.0;
+        for (double v : ref.displacement) max_ref = std::max(max_ref, std::abs(v));
+        double max_diff = 0.0;
+        for (size_t i = 0; i < ref.displacement.size(); ++i) {
+            max_diff = std::max(max_diff, std::abs(res.displacement[i] - ref.displacement[i]));
+        }
+        EXPECT_LT(max_diff, 1e-8 * std::max(max_ref, 1e-12));
+        EXPECT_TRUE(std::isfinite(res.displacement.back()));
+
+        // A singular matrix must fail closed for the plugin too.
+        CSRMatrix zero;
+        zero.nrows = 4;
+        zero.row_ptr = {0, 0, 0, 0, 0};
+        auto factor = solver_backend::create(name);
+        EXPECT_THROW(factor->factor(zero), std::runtime_error);
+    }
+    if (exercised == 0) {
+        GTEST_SKIP() << "no optional external solver backend built in this configuration";
+    }
+}
+
 // ==========================================================================
 // MAIN
 // ==========================================================================

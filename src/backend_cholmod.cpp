@@ -1,7 +1,7 @@
 #include "solver_backend.hpp"
 #ifdef CRUCIBLE_HAS_CHOLMOD
-#include <Eigen/CholmodSupport>
 #include <Eigen/Sparse>
+#include <Eigen/CholmodSupport>
 #include <stdexcept>
 #include <vector>
 
