@@ -102,20 +102,46 @@ struct CGSolver {
             preconditioners::PreconditionerType::JACOBI;
     };
 
-    // Solve K * x = b using preconditioned CG with a specific preconditioner
+    // Solve K * x = b using preconditioned CG with a specific preconditioner.
+    // An optional initial guess x0 is used by shift-invert modal iteration.
     template<typename Preconditioner>
     Result solve(const CSRMatrix& K, const std::vector<double>& b,
-                 const Preconditioner& M) const {
+                 const Preconditioner& M,
+                 const std::vector<double>* x0 = nullptr) const {
         int n = K.nrows;
         if (static_cast<int>(b.size()) != n)
             throw std::runtime_error("CG: dimension mismatch");
 
         // Initialize (all work vectors allocated once, reused every iteration)
         std::vector<double> x(n, 0.0);
-        std::vector<double> r = b;  // r = b - K*x (x=0 initially)
+        const bool have_guess = (x0 != nullptr && static_cast<int>(x0->size()) == n);
+        if (have_guess) x = *x0;
+        std::vector<double> r = b;
+        if (have_guess) {
+            K.multiply(x, r);
+            for (int i = 0; i < n; ++i) r[i] = b[i] - r[i];
+        }
         std::vector<double> z(n, 0.0);
         std::vector<double> p(n, 0.0);
         std::vector<double> Kp(n, 0.0);
+
+        double b_norm = 0.0;
+        for (int i = 0; i < n; ++i) b_norm += b[i] * b[i];
+        b_norm = std::sqrt(b_norm);
+
+        Result result;
+        result.x = x;
+
+        if (have_guess) {
+            double r0 = 0.0;
+            for (int i = 0; i < n; ++i) r0 += r[i] * r[i];
+            r0 = std::sqrt(r0);
+            if (b_norm > 0.0 ? (r0 / b_norm < tol) : (r0 < tol)) {
+                result.residual_norm = r0;
+                result.converged = true;
+                return result;
+            }
+        }
 
         // z = M^{-1} * r
         M.apply(r, z);
@@ -125,13 +151,6 @@ struct CGSolver {
         double rz = 0.0;
         for (int i = 0; i < n; ++i) rz += r[i] * z[i];
 
-        double b_norm = 0.0;
-        for (int i = 0; i < n; ++i) b_norm += b[i] * b[i];
-        b_norm = std::sqrt(b_norm);
-
-        Result result;
-        result.x = x;
-
         for (int iter = 0; iter < max_iter; ++iter) {
             runtime::check_interrupt_now();
 
@@ -139,7 +158,7 @@ struct CGSolver {
             double pKp = 0.0;
             for (int i = 0; i < n; ++i) pKp += p[i] * Kp[i];
 
-            if (std::abs(pKp) < 1e-30) break;
+            if (!std::isfinite(pKp) || pKp <= 0.0) break;
 
             const double alpha = rz / pKp;
 

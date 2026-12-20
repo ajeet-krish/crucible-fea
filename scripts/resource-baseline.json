@@ -8,8 +8,8 @@
       "name": "cli_lug_static_eigen",
       "command": "build/crucible run examples/jobs/lug_static.json --out $TMP/cli_lug_static_eigen --overwrite",
       "exit_code": 0,
-      "wall_s": 0.41,
-      "peak_rss_mb": 142.1,
+      "wall_s": 0.29,
+      "peak_rss_mb": 110.6,
       "max_threads": 5,
       "output_tail": "cli_lug_static_eigen"
     },
@@ -17,8 +17,8 @@
       "name": "cli_lug_cg_ic0",
       "command": "build/crucible run examples/jobs/lug_cg.json --out $TMP/cli_lug_cg_ic0 --overwrite",
       "exit_code": 0,
-      "wall_s": 0.348,
-      "peak_rss_mb": 113.8,
+      "wall_s": 0.234,
+      "peak_rss_mb": 83.8,
       "max_threads": 5,
       "output_tail": "cli_lug_cg_ic0"
     },
@@ -26,8 +26,8 @@
       "name": "cli_lug_modal",
       "command": "build/crucible run examples/jobs/lug_modal.json --out $TMP/cli_lug_modal --overwrite",
       "exit_code": 0,
-      "wall_s": 0.64,
-      "peak_rss_mb": 150.1,
+      "wall_s": 0.465,
+      "peak_rss_mb": 122.3,
       "max_threads": 5,
       "output_tail": "cli_lug_modal"
     },
@@ -36,8 +36,8 @@
       "command": "build/crucible run examples/jobs/lug_thermal.json --out $TMP/cli_lug_thermal --overwrite",
       "exit_code": 0,
       "wall_s": 0.117,
-      "peak_rss_mb": 50.6,
-      "max_threads": 5,
+      "peak_rss_mb": 18.5,
+      "max_threads": 1,
       "output_tail": "cli_lug_thermal"
     }
   ]

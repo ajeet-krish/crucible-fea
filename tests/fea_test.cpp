@@ -4299,7 +4299,7 @@ TEST(ModalDiagnosticsTest, ReportsConvergenceAndChecksRigidModes) {
                                       3, modal.iterations, modal.converged,
                                       modal.max_eigen_residual, modal.eigen_residual_available, tr);
     EXPECT_EQ(bundle.verdict, "verified");
-    EXPECT_EQ(bundle.vv_pack, "vv-modal-v2");
+    EXPECT_EQ(bundle.vv_pack, "vv-modal-v3");
     bool rigid_pass = false, subspace_pass = false;
     for (const auto& c : bundle.checks) {
         if (c.id == "rigid_body_modes") rigid_pass = (c.status == "pass");
@@ -4324,7 +4324,7 @@ TEST(ModalDiagnosticsTest, ReportsConvergenceAndChecksRigidModes) {
     EXPECT_TRUE(subspace_fail);
 }
 
-TEST(ModalDiagnosticsTest, LargeModalIsRejectedByBudgetBeforeSolving) {
+TEST(ModalDiagnosticsTest, LargeModalSelectsIterativePathAndHonoursBudget) {
     Mesh m;
     m.dim = 3;
     m.nodes.resize(72369);
@@ -4334,10 +4334,135 @@ TEST(ModalDiagnosticsTest, LargeModalIsRejectedByBudgetBeforeSolving) {
     j.material = Material::steel();
     j.profile = runtime::Profile::BALANCED;
     auto p = job::plan_job(j, m);
-    EXPECT_EQ(p.solver, LinearSolverType::EIGEN_LDLT);
-    EXPECT_FALSE(p.fits);
-    EXPECT_FALSE(p.allowed);
-    EXPECT_EQ(p.verdict, "over_budget");
+    // The direct sparse factor estimate exceeds the balanced budget, so auto
+    // selects the iterative shift-invert path within budget.
+    EXPECT_EQ(p.solver, LinearSolverType::CG);
+    EXPECT_TRUE(p.fits);
+    EXPECT_TRUE(p.allowed);
+    EXPECT_EQ(p.verdict, "fits");
+
+    j.profile = runtime::Profile::ECO;
+    auto eco = job::plan_job(j, m);
+    EXPECT_EQ(eco.solver, LinearSolverType::CG);
+    EXPECT_FALSE(eco.fits);
+    EXPECT_FALSE(eco.allowed);
+    EXPECT_EQ(eco.verdict, "over_budget");
+}
+
+TEST(ModalDiagnosticsTest, IterativeShiftInvertMatchesDirectAndHonoursShift) {
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 12, 2);
+    m.mat = Material::steel();
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    auto K = fea::assemble(m, IntegrationType::SRI).to_csr();
+    auto direct = dynamics::modal_analysis(m, K, 3, 100, 1e-8);
+    ASSERT_TRUE(direct.converged);
+    ASSERT_EQ(direct.frequencies_hz.size(), 3u);
+
+    dynamics::ModalConfig icfg;
+    icfg.solver = LinearSolverType::CG;
+    icfg.prec = preconditioners::PreconditionerType::IC0;
+    icfg.cg_max_iter = 5000;
+    icfg.cg_tol = 1e-8;
+    auto iterative = dynamics::modal_analysis(m, K, 3, 100, 1e-8, icfg);
+    EXPECT_EQ(iterative.solver_path, LinearSolverType::CG);
+    EXPECT_EQ(iterative.algorithm, "iterative_shift_invert_subspace");
+    EXPECT_TRUE(iterative.converged);
+    EXPECT_TRUE(iterative.inner_converged);
+    EXPECT_GT(iterative.iterations, 0);
+    EXPECT_GT(iterative.inner_iterations, 0);
+    ASSERT_EQ(iterative.frequencies_hz.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_NEAR(iterative.frequencies_hz[i], direct.frequencies_hz[i],
+                    2e-4 * direct.frequencies_hz[i]);
+    }
+    EXPECT_LT(iterative.max_eigen_residual, 1e-3);
+    EXPECT_FALSE(iterative.iteration_residuals.empty());
+
+    // A safe positive shift gives the same frequencies and still converges.
+    icfg.shift_hz = 0.1;
+    auto shifted = dynamics::modal_analysis(m, K, 3, 100, 1e-8, icfg);
+    EXPECT_TRUE(shifted.converged);
+    EXPECT_EQ(shifted.shift_hz, 0.1);
+    ASSERT_EQ(shifted.frequencies_hz.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_NEAR(shifted.frequencies_hz[i], direct.frequencies_hz[i],
+                    2e-4 * direct.frequencies_hz[i]);
+    }
+    EXPECT_LT(shifted.max_eigen_residual, 1e-3);
+
+    // Negative shift is rejected both directly and in the job contract.
+    dynamics::ModalConfig bad = icfg;
+    bad.shift_hz = -1.0;
+    EXPECT_THROW(dynamics::modal_analysis(m, K, 3, 100, 1e-8, bad), std::invalid_argument);
+
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("modal_shift");
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::string job_path = dir + "/job.json";
+    {
+        std::ofstream f(job_path);
+        f << "{\"schema_version\":1,\"name\":\"modal_shift\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"modal\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"modal_modes\":2,\"modal_shift_hz\":-1,"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(std::vector<int>{0}) << "}]}";
+    }
+    try {
+        (void)job::load_job(job_path);
+        FAIL() << "negative modal_shift_hz must be rejected";
+    } catch (const job::JobException& e) {
+        EXPECT_EQ(e.failure.exit_code, 3);
+        EXPECT_EQ(e.failure.field, "job.modal_shift_hz");
+    }
+    fs::remove_all(dir);
+}
+
+TEST(ModalDiagnosticsTest, IterativeNonconvergenceFailsClosedInContract) {
+    namespace fs = std::filesystem;
+    std::string dir = test_tmp_dir("modal_nonconv");
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 8, 2);
+    postprocess::write_mesh_json((fs::path(dir) / "mesh.json").string(), m);
+    std::vector<int> fixed;
+    for (int i = 0; i < m.num_nodes(); ++i)
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed.push_back(i);
+    std::string job_path = dir + "/job.json";
+    {
+        std::ofstream f(job_path);
+        f << "{\"schema_version\":1,\"name\":\"modal_nonconv\",\"mesh\":\"mesh.json\","
+             "\"units\":\"SI\",\"analysis\":\"modal\","
+             "\"material\":{\"E\":2e11,\"nu\":0.3,\"rho\":7800,\"thickness\":0.01},"
+             "\"solver\":\"cg\",\"preconditioner\":\"ic0\",\"cg_max_iter\":1,"
+             "\"modal_modes\":2,"
+             "\"boundary_conditions\":[{\"type\":\"constraint\",\"nodes\":"
+          << json_node_array(fixed) << "}],"
+             "\"resources\":{\"profile\":\"balanced\",\"threads\":1},\"vtk\":false}";
+    }
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = fs::path(dir) / "run";
+    ov.overwrite = true;
+    auto [rc, out] = run_cli_job_capture(job_path, ov);
+    EXPECT_EQ(rc, 8) << out;
+    json::Value jout = json::Value::parse(out);
+    EXPECT_EQ(jout.at("error").at("code").as_string(), "verification_failed");
+    EXPECT_EQ(jout.at("verdict").as_string(), "failed");
+    json::Value full = json::Value::parse_file((fs::path(dir) / "run" / "result.json").string());
+    EXPECT_FALSE(full.at("solver").at("converged").as_bool());
+    EXPECT_FALSE(full.at("solver").at("inner_converged").as_bool());
+    bool subspace_failed = false;
+    for (const auto& c : full.at("verification").at("checks").items()) {
+        if (c.at("id").as_string() == "subspace_convergence" &&
+            c.at("status").as_string() == "fail") subspace_failed = true;
+    }
+    EXPECT_TRUE(subspace_failed);
+    fs::remove_all(dir);
 }
 
 TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
@@ -4366,7 +4491,7 @@ TEST(ModalContractTest, CliReportsRealModalDiagnostics) {
     EXPECT_EQ(rc, 0) << out;
     json::Value jout = json::Value::parse(out);
     EXPECT_EQ(jout.at("verdict").as_string(), "verified");
-    EXPECT_EQ(jout.at("vv_pack").as_string(), "vv-modal-v2");
+    EXPECT_EQ(jout.at("vv_pack").as_string(), "vv-modal-v3");
     EXPECT_GT(jout.at("solver").at("iterations").as_int(), 0);
     EXPECT_GT(jout.at("solver").at("solve_time_ms").as_double(), 0.0);
     EXPECT_TRUE(jout.at("solver").at("converged").as_bool());
@@ -4607,7 +4732,7 @@ TEST(AcceptanceTest, PassFailUnknownAndCheckCommand) {
 TEST(VvTest, PacksAndBenchmarksPass) {
     json::Value packs = vv::packs_json();
     EXPECT_TRUE(packs.contains("vv-static-v2"));
-    EXPECT_TRUE(packs.contains("vv-modal-v2"));
+    EXPECT_TRUE(packs.contains("vv-modal-v3"));
     EXPECT_TRUE(packs.contains("vv-thermal-v1"));
     EXPECT_TRUE(packs.at("vv-static-v2").at("scope").contains("elements"));
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);

@@ -59,19 +59,21 @@ inline json::Value pack_scope(const std::string& pack) {
             "no nonlinear, contact, transient or thermal stress effects"}));
         return s;
     }
-    if (pack == "vv-modal-v2") {
+    if (pack == "vv-modal-v3") {
         s.set("analysis", json::Value::string("modal"));
         s.set("elements", string_array_json({"Q4", "T4", "T10"}));
         s.set("boundary_conditions", string_array_json({"constraint"}));
         s.set("checks", string_array_json(registry::modal_checks()));
         s.set("units", json::Value::string("SI"));
-        s.set("solver_paths", string_array_json({"eigen_subspace_or_cg_fallback"}));
+        s.set("solver_paths", string_array_json({
+            "direct_shift_invert_subspace",
+            "iterative_shift_invert_subspace_cg_ic0_or_ssor"}));
         s.set("limits", string_array_json({
             "linear elastic undamped free vibration",
             "consistent mass matrix",
             "no pre-stress, damping or forced response",
-            "SI units only",
-            "validated modal benchmark to 56k free DOF; larger models require plan memory budget approval and remain unvalidated until shift-invert is added"}));
+            "SI units only in validated benchmarks",
+            "validated modal benchmark to 110,565 total DOF (110,271 free) T10 5-mode cantilever balanced profile using iterative shift-invert subspace with IC(0) CG; larger models require plan memory budget approval and remain unvalidated"}));
         return s;
     }
     if (pack == "vv-thermal-v1") {
@@ -95,7 +97,7 @@ inline json::Value packs_json() {
     struct Pack { const char* id; const char* analysis; const std::vector<std::string>* ids; };
     const Pack packs[] = {
         {"vv-static-v2", "static", &static_benchmark_ids()},
-        {"vv-modal-v2", "modal", &modal_benchmark_ids()},
+        {"vv-modal-v3", "modal", &modal_benchmark_ids()},
         {"vv-thermal-v1", "thermal", &thermal_benchmark_ids()},
     };
     for (const auto& p : packs) {
@@ -110,7 +112,7 @@ inline json::Value packs_json() {
 
 inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pack) {
     if (pack == "vv-static-v2") return static_benchmark_ids();
-    if (pack == "vv-modal-v2") return modal_benchmark_ids();
+    if (pack == "vv-modal-v3") return modal_benchmark_ids();
     if (pack == "vv-thermal-v1") return thermal_benchmark_ids();
     static const std::vector<std::string> empty;
     return empty;

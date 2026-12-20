@@ -145,10 +145,13 @@ def run_case(case, tmp, timeout_s):
     if os.path.exists(rp):
         with open(rp) as f:
             full = json.load(f)
+        solver = full.get("solver") or {}
         result["solver"] = {
-            "used": (full.get("solver") or {}).get("used"),
-            "preconditioner": (full.get("solver") or {}).get("preconditioner"),
-            "iterations": (full.get("solver") or {}).get("iterations"),
+            "used": solver.get("used"),
+            "preconditioner": solver.get("preconditioner"),
+            "algorithm": solver.get("algorithm"),
+            "iterations": solver.get("iterations"),
+            "inner_iterations": solver.get("inner_iterations"),
         }
         res = full.get("resources") or {}
         result["peak_rss_mb"] = res.get("peak_rss_mb")
@@ -223,7 +226,7 @@ def make_job(
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
-        "--quick", action="store_true", help="skip the 95k modal max-profile case"
+        "--quick", action="store_true", help="skip the 110k modal balanced-profile case"
     )
     ap.add_argument("--timeout", type=float, default=600.0)
     args = ap.parse_args()
@@ -253,23 +256,32 @@ def main():
             None, "h8_static_217k", "h8_static_217k.msh", mesh, "static", nodes
         )
         cases.append({"name": "h8_static_217k", "job": job})
-        # Modal 94.6k DOF needs max profile for the direct factor budget.
+        # Modal 110.6k DOF T10 5-mode cantilever under the balanced profile,
+        # using the iterative shift-invert subspace path with IC(0) CG.
         if not args.quick:
-            nx, ny, nz = 48, 12, 6
+            nx, ny, nz = 52, 13, 6
+
+            def modal_extra(job):
+                job["solver"] = "cg"
+                job["modal_modes"] = 5
+
             nodes, hexes = structured_hex(nx, ny, nz)
             tnodes, tets = hex_to_tet10(nodes, hexes)
-            mesh = os.path.join(tmp, "t10_modal_95k.msh")
+            mesh = os.path.join(tmp, "t10_modal_110k.msh")
             write_gmsh(mesh, tnodes, tets, 11)
             job = make_job(
                 None,
-                "t10_modal_95k",
-                "t10_modal_95k.msh",
+                "t10_modal_110k",
+                "t10_modal_110k.msh",
                 mesh,
                 "modal",
                 tnodes,
-                profile="max",
+                profile="balanced",
+                build_extra=modal_extra,
             )
-            cases.append({"name": "t10_modal_95k", "job": job, "profile": "max"})
+            cases.append(
+                {"name": "t10_modal_110k", "job": job, "profile": "balanced"}
+            )
         results = []
         for c in cases:
             r = run_case(c, tmp, args.timeout)
@@ -278,6 +290,17 @@ def main():
             if not r.get("ok"):
                 print(f"FAIL scale benchmark {r['name']}", file=sys.stderr)
                 return 1
+            if r["name"] == "t10_modal_110k":
+                solver = r.get("solver") or {}
+                if (
+                    solver.get("used") != "cg"
+                    or solver.get("algorithm") != "iterative_shift_invert_subspace"
+                ):
+                    print(
+                        f"FAIL scale benchmark modal did not use iterative shift-invert: {solver}",
+                        file=sys.stderr,
+                    )
+                    return 1
         print(f"scale benchmarks passed: {len(results)} cases")
         return 0
     finally:

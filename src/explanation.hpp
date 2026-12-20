@@ -358,7 +358,7 @@ inline json::Value build_explanation(const job::Job& j, const Mesh& m,
     add_step("Assemble the global system in COO format with deterministic per-thread entry buffers, convert to CSR, and apply boundary conditions.");
     add_step("Solve the linear system with the selected backend and preconditioner under the configured thread, memory and time budget.");
     if (j.analysis == "static") add_step("Recover element stresses and principal stresses from the displacement solution.");
-    if (j.analysis == "modal") add_step("Solve the generalized eigenproblem by subspace iteration and normalise mode shapes.");
+    if (j.analysis == "modal") add_step("Solve the generalized eigenproblem by direct or iterative shift-invert subspace iteration and normalise mode shapes.");
     if (j.analysis == "thermal") add_step("Recover heat flux from nodal temperatures and material conductivity.");
     add_step("Run the mandatory solver-owned verification checks, compute deterministic field hash, render standard plots and explain the result.");
     method.set("steps", std::move(steps));

@@ -122,6 +122,26 @@ Modal jobs accept constraints only. 2D meshes support `force` only for loads.
 A model with no free DOFs (all DOFs constrained, or all nodes fixed in
 temperature) is rejected at validation.
 
+## Modal solver and shift-invert
+
+Modal analysis uses shift-invert subspace iteration. `solver: auto` selects the
+direct reduced-stiffness factor when its estimated memory fits the job budget,
+otherwise the iterative path; `solver: eigen` or `cholesky` requests direct,
+and `solver: cg` requests iterative shift-invert with preconditioned CG inner
+solves. Plan reports `solver.algorithm` (`direct_shift_invert_subspace` or
+`iterative_shift_invert_subspace`), the preconditioner and the shift.
+Optional `modal_shift_hz` (default 0, finite and non-negative) applies the
+spectral shift `sigma = (2*pi*modal_shift_hz)^2` to `K_ff - sigma M_ff`; keep a
+positive shift below the lowest natural frequency so the shifted operator
+remains positive definite for CG. Modal results expose `iterations` (outer
+subspace iterations), `inner_iterations`, `inner_converged`, `converged`,
+`algorithm`, `shift_hz`, `solve_time_ms` and `residual_history`. Iterative
+inner nonconvergence is fail-closed: verification fails `subspace_convergence`
+and/or `eigen_residual`, exits 8 with `verification_failed`, and never claims a
+verified result. `vv-modal-v3` documents the validated benchmark at 110,565
+total DOF (110,271 free) T10 5-mode cantilever under the balanced profile with
+iterative shift-invert IC(0) CG.
+
 ## Verification, verdicts and fail-closed rules
 
 Every callable result carries a verification bundle from
@@ -450,11 +470,16 @@ and see `python/examples/batch_study.py` for a batch study example.
 - Optional solver backend plugins: set `solver_backend` to `builtin` (default),
   `cholmod` or `mumps` for static analysis when the corresponding external
   library was found at build time (`CRUCIBLE_ENABLE_CHOLMOD` and
-  `CRUCIBLE_ENABLE_MUMPS` default ON). Plugins are not bundled; their license
-  and determinism class appear in `capabilities.backends.solver_plugins`.
-  Plan memory for plugin backends uses the direct-factor estimate. Modal jobs
-  above about 56k free DOF require plan memory budget approval and remain
-  outside the validated scope until shift-invert is implemented.
+  `CRUCIBLE_ENABLE_MUMPS` default ON; `CRUCIBLE_REQUIRE_BACKENDS=ON` fails
+  configure unless every enabled backend is found). Plugins are not bundled;
+  their license and determinism class appear in
+  `capabilities.backends.solver_plugins`. Plan memory for plugin backends uses
+  the direct-factor estimate. A dedicated Ubuntu CI job installs SuiteSparse
+  and sequential MUMPS and asserts both plugins register and pass tests.
+- Modal jobs use direct or iterative shift-invert subspace iteration. The
+  validated scope is `vv-modal-v3` up to the 110,565 DOF T10 benchmark under
+  the balanced profile; larger models require plan budget approval and remain
+  under a separate V&V decision.
 - Artifact archive packaging and additional unit systems are planned P1.
 - Dormant headers `adaptivity.hpp`, `convergence.hpp` and `interface_3d.hpp`
   remain internal source notes and are not installed as public headers; the

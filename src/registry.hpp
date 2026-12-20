@@ -110,7 +110,7 @@ inline const std::vector<AnalysisCapability>& analyses() {
          {"max_displacement_m", "max_von_mises_pa"},
          explanation_sections(), ""},
         {"modal", "Linear modal analysis (natural frequencies and mode shapes)", "stable", true, false,
-         "vv-modal-v2", modal_checks(), modal_plots(),
+         "vv-modal-v3", modal_checks(), modal_plots(),
          {"min_frequency_hz", "frequencies_hz"},
          explanation_sections(), ""},
         {"thermal", "Steady-state heat conduction (2D Q4 and 3D T10)", "stable", true, false,

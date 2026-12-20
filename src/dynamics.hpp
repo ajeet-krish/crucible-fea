@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <iostream>
 #include <iomanip>
+#include <string>
+#include <variant>
 
 // ==========================================================================
 // DYNAMICS -- Mass matrix, Newmark-beta, Modal analysis
@@ -536,15 +538,30 @@ inline NewmarkResult newmark_beta(
 //      c. X = Y / ||Y||_M
 //   3. Eigenvalues: omega_i^2 = (X^T * K * X) / (X^T * M * X)
 // ------------------------------------------------------------------
+struct ModalConfig {
+    LinearSolverType solver = LinearSolverType::AUTO;
+    preconditioners::PreconditionerType prec = preconditioners::PreconditionerType::JACOBI;
+    int cg_max_iter = 10000;
+    double cg_tol = 1e-10;
+    double shift_hz = 0.0;
+};
+
 struct ModalResult {
     std::vector<double> natural_frequencies;   // omega (rad/s)
     std::vector<double> frequencies_hz;        // f = omega / (2*pi)
     std::vector<std::vector<double>> mode_shapes;  // phi_i (displacement vectors)
-    int num_modes;
+    int num_modes = 0;
     int iterations = 0;
     bool converged = false;
     double max_eigen_residual = 0.0;
     bool eigen_residual_available = false;
+    LinearSolverType solver_path = LinearSolverType::AUTO;
+    preconditioners::PreconditionerType prec_used = preconditioners::PreconditionerType::JACOBI;
+    int inner_iterations = 0;
+    bool inner_converged = true;
+    std::string algorithm;
+    double shift_hz = 0.0;
+    std::vector<double> iteration_residuals;
 };
 
 namespace detail {
@@ -702,7 +719,15 @@ inline ModalResult modal_analysis(
     const CSRMatrix& K,
     int num_modes = 10,
     int max_iterations = 100,
-    double tolerance = 1e-8) {
+    double tolerance = 1e-8,
+    const ModalConfig& config = ModalConfig{}) {
+
+    const double pi = std::acos(-1.0);
+    if (!std::isfinite(config.shift_hz) || config.shift_hz < 0.0) {
+        throw std::invalid_argument("modal_analysis: shift_hz must be finite and non-negative");
+    }
+    const double omega_shift = 2.0 * pi * config.shift_hz;
+    const double sigma = omega_shift * omega_shift;
 
     int ndof = m.num_dofs();
     std::vector<bool> is_constrained(ndof, false);
@@ -722,7 +747,6 @@ inline ModalResult modal_analysis(
 
     int nfree = static_cast<int>(free_dofs.size());
     num_modes = std::min(num_modes, nfree);
-    int q = std::min(nfree, std::max(num_modes + 4, 2 * num_modes));
 
     std::cout << "Modal analysis: " << num_modes << " modes, " << nfree
               << " free DOFs (total " << ndof << ")" << std::endl;
@@ -748,99 +772,249 @@ inline ModalResult modal_analysis(
     auto K_ff = K_coo.to_csr();
     auto M_ff = M_coo.to_csr();
 
-    // Factor K_ff once before the subspace iteration loop
-    bool use_eigen = has_eigen_backend();
-    bool use_cholesky = (!use_eigen && nfree <= 1500);
+    // Shift-invert spectral transformation. Default shift 0 is safe for the
+    // lowest modes and keeps the operator positive definite for CG.
+    CSRMatrix shifted;
+    if (sigma > 0.0) {
+        COOMatrix A_coo(nfree, nfree);
+        for (int i = 0; i < nfree; ++i) {
+            for (int k = K_ff.row_ptr[i]; k < K_ff.row_ptr[i + 1]; ++k)
+                A_coo.add(i, K_ff.col_ind[k], K_ff.values[k]);
+            for (int k = M_ff.row_ptr[i]; k < M_ff.row_ptr[i + 1]; ++k)
+                A_coo.add(i, M_ff.col_ind[k], -sigma * M_ff.values[k]);
+        }
+        shifted = A_coo.to_csr();
+    }
+    const CSRMatrix& A_ff = (sigma > 0.0) ? shifted : K_ff;
+
+    LinearSolverType path = config.solver;
+    if (path == LinearSolverType::AUTO) {
+        if (has_eigen_backend()) path = LinearSolverType::EIGEN_LDLT;
+        else if (nfree <= 1500) path = LinearSolverType::CHOLESKY_DENSE;
+        else path = LinearSolverType::CG;
+    }
+    if (path == LinearSolverType::EIGEN_LDLT && !has_eigen_backend()) {
+        throw std::runtime_error(
+            "modal_analysis: Eigen3 sparse direct backend is not available in this build; "
+            "use solver cg or rebuild with Eigen");
+    }
+
+    // Iterative shift-invert subspace work scales with the subspace width;
+    // keep only two guard vectors beyond the requested modes. Direct solves
+    // keep the wider subspace width.
+    const bool iterative = (path == LinearSolverType::CG);
+    const int q = std::min(nfree, iterative ? (num_modes + 2)
+                                            : std::max(num_modes + 4, 2 * num_modes));
+    const double target_inner_tol = std::max(config.cg_tol, 1e-8);
+    const double tight_inner_tol = target_inner_tol;
+    const double loose_inner_tol = std::max(tight_inner_tol, 1e-4);
+    const double tight_outer_tol = iterative ? std::max(tolerance, 1e-7) : tolerance;
+    const double loose_outer_tol = std::max(tight_outer_tol, 1e-4);
+    double phase_inner_tol = iterative ? loose_inner_tol : config.cg_tol;
+    bool tight_phase = !iterative;
+
     EigenLDLTFactor eigen_ldlt;
     CholeskySolver chol;
-    preconditioners::SSOR M_prec;
+    preconditioners::PreconditionerType prec_used =
+        preconditioners::PreconditionerType::JACOBI;
+    std::variant<preconditioners::Jacobi, preconditioners::SSOR,
+                 preconditioners::IncompleteCholesky,
+                 preconditioners::BlockJacobi> precond;
+
     runtime::check_interrupt_now();
-    if (use_eigen) {
-        eigen_ldlt.factor(K_ff);
-    } else if (use_cholesky) {
-        chol.factor(DenseMatrix::from_csr(K_ff));
+    if (path == LinearSolverType::EIGEN_LDLT) {
+        eigen_ldlt.factor(A_ff);
+    } else if (path == LinearSolverType::CHOLESKY_DENSE) {
+        chol.factor(DenseMatrix::from_csr(A_ff));
+    } else if (path == LinearSolverType::CG) {
+        prec_used = config.prec;
+        switch (prec_used) {
+            case preconditioners::PreconditionerType::IC0: {
+                auto& p = precond.emplace<preconditioners::IncompleteCholesky>();
+                p.setup(A_ff);
+                break;
+            }
+            case preconditioners::PreconditionerType::SSOR: {
+                auto& p = precond.emplace<preconditioners::SSOR>(1.0);
+                p.setup(A_ff);
+                break;
+            }
+            case preconditioners::PreconditionerType::BLOCK_JACOBI: {
+                auto& p = precond.emplace<preconditioners::BlockJacobi>(m.effective_dim());
+                p.setup(A_ff);
+                break;
+            }
+            case preconditioners::PreconditionerType::JACOBI:
+            default: {
+                auto& p = precond.emplace<preconditioners::Jacobi>();
+                p.setup(A_ff);
+                prec_used = preconditioners::PreconditionerType::JACOBI;
+                break;
+            }
+        }
     } else {
-        M_prec.setup(K_ff);
+        throw std::runtime_error("modal_analysis: unsupported modal solver selection");
     }
+
+    int inner_iterations = 0;
+    bool inner_converged = true;
+    struct InnerOutcome {
+        std::vector<double> x;
+        int iterations = 0;
+        bool converged = true;
+        double residual_norm = 0.0;
+    };
+    auto solve_shifted = [&](const std::vector<double>& rhs,
+                             const std::vector<double>* warm) -> InnerOutcome {
+        if (path == LinearSolverType::EIGEN_LDLT) {
+            return {eigen_ldlt.solve(rhs), 0, true, 0.0};
+        }
+        if (path == LinearSolverType::CHOLESKY_DENSE) {
+            return {chol.solve(rhs), 0, true, 0.0};
+        }
+        CGSolver cg(config.cg_max_iter, phase_inner_tol);
+        auto result = std::visit(
+            [&](const auto& prec) { return cg.solve(A_ff, rhs, prec, warm); }, precond);
+        return {std::move(result.x), result.iterations, result.converged,
+                result.residual_norm};
+    };
 
     // Initialize subspace X (nfree x q) with linearly independent smooth modes
     std::vector<std::vector<double>> X(q, std::vector<double>(nfree, 0.0));
-    const double pi = std::acos(-1.0);
     for (int j = 0; j < q; ++j) {
         for (int i = 0; i < nfree; ++i) {
             X[j][i] = std::sin((j + 1) * pi * (i + 1) / (nfree + 1));
         }
     }
 
-    // M-orthonormalize initial X via Modified Gram-Schmidt
+    // Maintain MX = M_ff * X explicitly while M-orthonormalizing to avoid
+    // O(q^2) mass matrix products per pass.
+    std::vector<std::vector<double>> MX(q);
+    for (int j = 0; j < q; ++j) MX[j] = M_ff * X[j];
     for (int j = 0; j < q; ++j) {
         for (int k = 0; k < j; ++k) {
-            auto Mx_k = M_ff * X[k];
             double dot = 0.0;
-            for (int i = 0; i < nfree; ++i) dot += X[j][i] * Mx_k[i];
-            for (int i = 0; i < nfree; ++i) X[j][i] -= dot * X[k][i];
+            for (int i = 0; i < nfree; ++i) dot += X[j][i] * MX[k][i];
+            for (int i = 0; i < nfree; ++i) {
+                X[j][i] -= dot * X[k][i];
+                MX[j][i] -= dot * MX[k][i];
+            }
         }
-        auto Mx_j = M_ff * X[j];
         double norm_M = 0.0;
-        for (int i = 0; i < nfree; ++i) norm_M += X[j][i] * Mx_j[i];
+        for (int i = 0; i < nfree; ++i) norm_M += X[j][i] * MX[j][i];
         norm_M = std::sqrt(std::max(norm_M, 1e-30));
-        for (int i = 0; i < nfree; ++i) X[j][i] /= norm_M;
+        for (int i = 0; i < nfree; ++i) {
+            X[j][i] /= norm_M;
+            MX[j][i] /= norm_M;
+        }
     }
 
     std::vector<double> prev_evals(num_modes, 0.0);
     std::vector<double> eigenvalues(q, 0.0);
+    std::vector<double> iteration_residuals;
+    std::vector<std::vector<double>> warm_guess;
     int iterations = 0;
     bool converged = false;
 
     for (int iter = 0; iter < max_iterations; ++iter) {
         runtime::check_interrupt_now();
         iterations = iter + 1;
-        // 1. Solve K_ff * Y_j = M_ff * X_j
-        std::vector<std::vector<double>> Y(q, std::vector<double>(nfree, 0.0));
-        for (int j = 0; j < q; ++j) {
-            if ((j & 3) == 0) runtime::check_interrupt_now();
-            auto rhs = M_ff * X[j];
-            if (use_eigen) {
-                Y[j] = eigen_ldlt.solve(rhs);
-            } else if (use_cholesky) {
-                Y[j] = chol.solve(rhs);
-            } else {
-                CGSolver cg(2000, 1e-10);
-                Y[j] = cg.solve(K_ff, rhs, M_prec).x;
+
+        // 1. Shift-invert operator application: A_ff * Y = M_ff * X.
+        // Iterative right-hand sides are independent and solved concurrently;
+        // each solve keeps deterministic serial arithmetic.
+        std::vector<std::vector<double>> Y(q);
+        std::vector<InnerOutcome> outcomes(q);
+        auto warm_for = [&](int j) -> const std::vector<double>* {
+            if (iter >= 2 && static_cast<int>(warm_guess.size()) == q &&
+                static_cast<int>(warm_guess[static_cast<size_t>(j)].size()) == nfree) {
+                return &warm_guess[static_cast<size_t>(j)];
+            }
+            return nullptr;
+        };
+        bool parallel_rhs = false;
+#ifdef _OPENMP
+        parallel_rhs = iterative && q > 1 && nfree >= 4096 &&
+                       runtime::active_threads() > 1;
+#endif
+        if (parallel_rhs) {
+#ifdef _OPENMP
+            const runtime::CancellationToken* tok = runtime::tls_token;
+            const runtime::Deadline* dl = runtime::tls_deadline;
+            const long long mem_bytes = runtime::tls_memory_budget_bytes;
+            std::exception_ptr first_exc = nullptr;
+            const int nthreads = std::min(q, runtime::active_threads());
+            #pragma omp parallel for schedule(static) num_threads(nthreads)
+            for (int j = 0; j < q; ++j) {
+                try {
+                    runtime::ScopedControl local(tok, dl, mem_bytes);
+                    runtime::check_interrupt_now();
+                    outcomes[static_cast<size_t>(j)] =
+                        solve_shifted(MX[static_cast<size_t>(j)], warm_for(j));
+                } catch (...) {
+                    #pragma omp critical
+                    {
+                        if (!first_exc) first_exc = std::current_exception();
+                    }
+                }
+            }
+            if (first_exc) std::rethrow_exception(first_exc);
+#endif
+        } else {
+            for (int j = 0; j < q; ++j) {
+                if ((j & 3) == 0) runtime::check_interrupt_now();
+                outcomes[static_cast<size_t>(j)] =
+                    solve_shifted(MX[static_cast<size_t>(j)], warm_for(j));
             }
         }
+        for (int j = 0; j < q; ++j) {
+            const auto& oc = outcomes[static_cast<size_t>(j)];
+            Y[static_cast<size_t>(j)] = oc.x;
+            inner_iterations += oc.iterations;
+            if (!oc.converged) {
+                inner_converged = false;
+                std::cout << "  CG inner solve failed after " << oc.iterations
+                          << " iterations; residual_norm=" << oc.residual_norm << std::endl;
+            }
+        }
+        if (!inner_converged) break;
+        // Keep raw solutions as a warm start for later outer iterations in
+        // the same column ordering.
+        if (iterative && iter + 1 < max_iterations) warm_guess = Y;
 
-        // 2. M-orthonormalize Y via Modified Gram-Schmidt (2 passes for stability)
-        //    so that Y^T M_ff Y = I and K_sub * Q = Q * Lambda is a standard eigenproblem
+        // 2. M-orthonormalize Y via Modified Gram-Schmidt (2 passes for
+        //    stability) while maintaining MY = M_ff * Y.
+        std::vector<std::vector<double>> MY(q);
+        for (int j = 0; j < q; ++j) MY[j] = M_ff * Y[j];
         for (int j = 0; j < q; ++j) {
             for (int pass = 0; pass < 2; ++pass) {
                 for (int k = 0; k < j; ++k) {
-                    auto My_k = M_ff * Y[k];
                     double dot = 0.0;
-                    for (int i = 0; i < nfree; ++i) dot += Y[j][i] * My_k[i];
-                    for (int i = 0; i < nfree; ++i) Y[j][i] -= dot * Y[k][i];
+                    for (int i = 0; i < nfree; ++i) dot += Y[j][i] * MY[k][i];
+                    for (int i = 0; i < nfree; ++i) {
+                        Y[j][i] -= dot * Y[k][i];
+                        MY[j][i] -= dot * MY[k][i];
+                    }
                 }
             }
-            auto My_j = M_ff * Y[j];
             double norm_M = 0.0;
-            for (int i = 0; i < nfree; ++i) norm_M += Y[j][i] * My_j[i];
+            for (int i = 0; i < nfree; ++i) norm_M += Y[j][i] * MY[j][i];
             norm_M = std::sqrt(std::max(norm_M, 1e-30));
-            for (int i = 0; i < nfree; ++i) Y[j][i] /= norm_M;
+            for (int i = 0; i < nfree; ++i) {
+                Y[j][i] /= norm_M;
+                MY[j][i] /= norm_M;
+            }
         }
 
         // 3. Rayleigh-Ritz projection: K_sub = Y^T K_ff Y
         std::vector<std::vector<double>> KY(q);
-        for (int j = 0; j < q; ++j) {
-            KY[j] = K_ff * Y[j];
-        }
+        for (int j = 0; j < q; ++j) KY[j] = K_ff * Y[j];
 
         std::vector<double> K_sub(q * q, 0.0);
         for (int a = 0; a < q; ++a) {
             for (int b = a; b < q; ++b) {
                 double kab = 0.0;
-                for (int i = 0; i < nfree; ++i) {
-                    kab += Y[a][i] * KY[b][i];
-                }
+                for (int i = 0; i < nfree; ++i) kab += Y[a][i] * KY[b][i];
                 K_sub[a * q + b] = K_sub[b * q + a] = kab;
             }
         }
@@ -849,13 +1023,16 @@ inline ModalResult modal_analysis(
         std::vector<double> Q;
         detail::jacobi_symmetric_eigen(q, K_sub, eigenvalues, Q);
 
-        // 4. Update X = Y * Q
+        // 5. Update X = Y * Q and MX = MY * Q
         for (int j = 0; j < q; ++j) {
             std::fill(X[j].begin(), X[j].end(), 0.0);
+            std::fill(MX[j].begin(), MX[j].end(), 0.0);
             for (int k = 0; k < q; ++k) {
-                double qkj = Q[k * q + j];
+                const double qkj = Q[k * q + j];
+                if (qkj == 0.0) continue;
                 for (int i = 0; i < nfree; ++i) {
                     X[j][i] += Y[k][i] * qkj;
+                    MX[j][i] += MY[k][i] * qkj;
                 }
             }
         }
@@ -875,15 +1052,29 @@ inline ModalResult modal_analysis(
         }
         if (near_zero) break;
 
-        // 5. Check convergence on lowest num_modes eigenvalues
+        // 6. Check convergence on lowest num_modes eigenvalues.
+        // Iterative shift-invert runs a loose inner-solve phase first, then
+        // tightens the CG tolerance and stabilizes the final eigenpairs.
         double max_rel_diff = 0.0;
         if (iter > 0) {
             for (int j = 0; j < num_modes; ++j) {
                 double denom = std::max(std::abs(eigenvalues[j]), 1e-12);
-                max_rel_diff = std::max(max_rel_diff, std::abs(eigenvalues[j] - prev_evals[j]) / denom);
+                max_rel_diff = std::max(max_rel_diff,
+                                        std::abs(eigenvalues[j] - prev_evals[j]) / denom);
             }
-            if (max_rel_diff < tolerance) {
-                std::cout << "  Subspace iteration converged in " << iter + 1 << " iterations" << std::endl;
+            iteration_residuals.push_back(max_rel_diff);
+            const double active_outer_tol = tight_phase ? tight_outer_tol : loose_outer_tol;
+            if (max_rel_diff < active_outer_tol) {
+                if (!tight_phase) {
+                    tight_phase = true;
+                    phase_inner_tol = tight_inner_tol;
+                    for (int j = 0; j < num_modes; ++j) prev_evals[j] = eigenvalues[j];
+                    std::cout << "  Subspace shift-invert switched to tight phase after "
+                              << iter + 1 << " iterations" << std::endl;
+                    continue;
+                }
+                std::cout << "  Subspace iteration converged in " << iter + 1
+                          << " iterations" << std::endl;
                 converged = true;
                 break;
             }
@@ -895,6 +1086,15 @@ inline ModalResult modal_analysis(
     result.num_modes = num_modes;
     result.iterations = iterations;
     result.converged = converged;
+    result.solver_path = path;
+    result.prec_used = prec_used;
+    result.inner_iterations = inner_iterations;
+    result.inner_converged = inner_converged;
+    result.algorithm = (path == LinearSolverType::CG)
+                           ? "iterative_shift_invert_subspace"
+                           : "direct_shift_invert_subspace";
+    result.shift_hz = config.shift_hz;
+    result.iteration_residuals = std::move(iteration_residuals);
     result.natural_frequencies.resize(num_modes);
     result.frequencies_hz.resize(num_modes);
     result.mode_shapes.assign(num_modes, std::vector<double>(ndof, 0.0));
@@ -925,7 +1125,7 @@ inline ModalResult modal_analysis(
         double max_res = 0.0;
         for (int j = 0; j < num_modes; ++j) {
             auto Kx = K_ff * X[j];
-            auto Mx = M_ff * X[j];
+            auto Mx = MX[j];
             const double omega2 = std::max(eigenvalues[j], 0.0);
             double rn2 = 0.0, kn2 = 0.0, mn2 = 0.0;
             for (int i = 0; i < nfree; ++i) {

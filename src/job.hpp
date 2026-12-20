@@ -133,7 +133,7 @@ inline const std::vector<std::string>& allowed_job_keys() {
         "schema_version", "name", "description", "mesh", "units", "analysis",
         "material", "volume_materials", "plane", "integration", "bc", "solver",
         "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes",
-        "heat_source", "boundary_conditions", "resources", "output_dir", "overwrite",
+        "modal_shift_hz", "heat_source", "boundary_conditions", "resources", "output_dir", "overwrite",
         "vtk", "experimental", "verification", "acceptance_criteria"};
     return v;
 }
@@ -291,6 +291,7 @@ struct Job {
     int cg_max_iter = 10000;
     double cg_tol = 1e-10;
     int modal_modes = 10;
+    double modal_shift_hz = 0.0;
     double heat_source = 0.0;
     bool vtk = true;
     bool overwrite = false;
@@ -579,6 +580,11 @@ inline Job load_job(const std::string& job_path) {
     j.modal_modes = static_cast<int>(opt_int(root, "modal_modes", "job", 10));
     if (j.modal_modes <= 0 || j.modal_modes > 1000)
         fail(3, "schema_error", "job.modal_modes", "modal_modes must be in 1..1000");
+    j.modal_shift_hz = opt_number(root, "modal_shift_hz", "job", 0.0);
+    if (!std::isfinite(j.modal_shift_hz) || j.modal_shift_hz < 0.0)
+        fail(3, "schema_error", "job.modal_shift_hz",
+             "modal_shift_hz must be finite and non-negative",
+             "omit it or use a shift below the lowest natural frequency; default 0 is safe");
     j.heat_source = opt_number(root, "heat_source", "job", 0.0);
 
     j.vtk = opt_bool(root, "vtk", "job", true);
@@ -1578,6 +1584,30 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
             }
             p.prec = preconditioners::PreconditionerType::JACOBI;
         }
+    } else if (j.analysis == "modal") {
+        if (j.solver == LinearSolverType::AUTO) {
+            if (p.has_eigen &&
+                p.est.peak_bytes(LinearSolverType::EIGEN_LDLT, p.budget.threads) <= budget_bytes) {
+                p.solver = LinearSolverType::EIGEN_LDLT;
+            } else if (m.num_dofs() <= 1500) {
+                p.solver = LinearSolverType::CHOLESKY_DENSE;
+            } else {
+                p.solver = LinearSolverType::CG;
+            }
+        } else {
+            p.solver = j.solver;
+        }
+        p.prec = j.prec;
+        if (p.solver == LinearSolverType::CG &&
+            p.prec == preconditioners::PreconditionerType::JACOBI &&
+            m.num_dofs() > 5000) {
+            const double nnz_per_row =
+                (p.est.dofs > 0) ? static_cast<double>(p.est.nnz_est) /
+                                       static_cast<double>(p.est.dofs)
+                                 : 0.0;
+            p.prec = fea::auto_select_preconditioner_for(static_cast<int>(p.est.dofs),
+                                                         nnz_per_row);
+        }
     } else {
         p.solver = (j.solver == LinearSolverType::AUTO)
                        ? resources::recommend_solver(p.est, p.has_eigen, budget_bytes)
@@ -1592,16 +1622,6 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
                                  : 0.0;
             p.prec = fea::auto_select_preconditioner_for(static_cast<int>(p.est.dofs),
                                                          nnz_per_row);
-        }
-        if (j.analysis == "modal") {
-            // Subspace iteration factors the reduced stiffness once. Mirror
-            // that path here so plan and runtime agree on solver and memory.
-            if (p.has_eigen) {
-                p.solver = LinearSolverType::EIGEN_LDLT;
-            } else {
-                p.solver = (m.num_dofs() <= 1500) ? LinearSolverType::CHOLESKY_DENSE
-                                                  : LinearSolverType::CG;
-            }
         }
         if (j.solver_backend != "builtin") {
             // Direct plugin backends use the direct factor memory estimate.
@@ -1640,9 +1660,19 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
     json::Value solver = json::Value::object();
     solver.set("requested", json::Value::string(resources::solver_name(j.solver)));
     solver.set("recommended", json::Value::string(resources::solver_name(p.solver)));
-    solver.set("preconditioner", json::Value::string(
-        (j.analysis == "modal") ? "n/a (subspace iteration)"
-                                : preconditioners::preconditioner_name(p.prec)));
+    if (j.analysis == "modal") {
+        const bool iterative = (p.solver == LinearSolverType::CG);
+        solver.set("preconditioner", json::Value::string(
+            iterative ? preconditioners::preconditioner_name(p.prec)
+                      : "n/a (direct subspace)"));
+        solver.set("algorithm", json::Value::string(
+            iterative ? "iterative_shift_invert_subspace"
+                      : "direct_shift_invert_subspace"));
+        solver.set("shift_hz", json::Value::number(j.modal_shift_hz));
+    } else {
+        solver.set("preconditioner", json::Value::string(
+            preconditioners::preconditioner_name(p.prec)));
+    }
     solver.set("backend", json::Value::string(j.solver_backend));
     out.set("solver", std::move(solver));
 

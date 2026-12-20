@@ -181,7 +181,6 @@ struct IncompleteCholesky {
     std::vector<int> L_cols;
     std::vector<int> L_row_ptr;
     std::vector<int> diag_pos;          // index of diagonal entry in L_vals per row
-    mutable std::vector<double> work_;  // reusable solve buffer (apply is serial)
 
     void setup(const CSRMatrix& A) {
         n = A.nrows;
@@ -299,18 +298,20 @@ struct IncompleteCholesky {
 
     // Allocation-free across CG iterations: work_ and z are resized in place.
     void apply(const std::vector<double>& r, std::vector<double>& z) const {
-        if (static_cast<int>(work_.size()) != n) work_.resize(n);
+        // Per-thread buffer so independent RHS solves can share the factor.
+        thread_local std::vector<double> work;
+        if (static_cast<int>(work.size()) != n) work.resize(n);
         if (static_cast<int>(z.size()) != n) z.assign(n, 0.0);
         for (int i = 0; i < n; ++i) {
             double sum = r[i];
             const int row_begin = L_row_ptr[i];
             const int diag_i = diag_pos[i];
             for (int k = row_begin; k < diag_i; ++k) {
-                sum -= L_vals[k] * work_[L_cols[k]];
+                sum -= L_vals[k] * work[L_cols[k]];
             }
-            work_[i] = sum / L_vals[diag_i];
+            work[i] = sum / L_vals[diag_i];
         }
-        for (int i = 0; i < n; ++i) z[i] = work_[i];
+        for (int i = 0; i < n; ++i) z[i] = work[i];
         for (int j = n - 1; j >= 0; --j) {
             const double zj = z[j] / L_vals[diag_pos[j]];
             z[j] = zj;

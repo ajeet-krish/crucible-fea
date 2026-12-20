@@ -5,6 +5,28 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 
 ## [Unreleased]
 
+### Added
+- Iterative shift-invert subspace modal solver for large models: `solver: cg`
+  forces preconditioned CG inner solves, `solver: auto` uses the direct reduced
+  stiffness factor when the plan memory fits and otherwise plans the iterative
+  path, and optional `modal_shift_hz` sets the shift with safe default 0.
+  Iterative right-hand sides are solved concurrently with deterministic serial
+  arithmetic per column; modal diagnostics expose `algorithm`, `shift_hz`,
+  `inner_iterations`, `inner_converged` and `residual_history`. Iterative
+  nonconvergence fails closed through verification exit 8. V&V pack
+  `vv-modal-v3` documents the validated 110,565 DOF (110,271 free) T10
+  5-mode balanced-profile benchmark; `scripts/benchmark_scale.py` runs it in
+  the full scale suite and `--quick` skips it. Added modal shift-invert,
+  shift validation, nonconvergence and direct/iterative equivalence tests.
+- Optional CHOLMOD and MUMPS backend verification: `CRUCIBLE_REQUIRE_BACKENDS`
+  fails configure when an enabled adapter is missing, MUMPS uses the
+  sequential libraries and SPD triangular input, backend tests exercise
+  available adapters against a dense reference, and a dedicated free Ubuntu CI
+  job installs SuiteSparse and sequential MUMPS, builds with both adapters and
+  asserts they register.
+- CG warm-start support and a fail-closed positive-definiteness guard on the
+  search direction (no early break on tiny scaled systems).
+
 ### Fixed
 - H8 static jobs through the job contract no longer segfault in result
   postprocessing; H8 static reaches verified and unsupported H8 modal or

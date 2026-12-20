@@ -47,13 +47,17 @@ repository: https://github.com/ajeet-krish/FEA-studies
   pressure and traction, body forces, penalty tie constraints, multi-material
   T10 volume sets.
 - Modal analysis: natural frequencies and mode shapes on Q4, T4 and T10 models
-  with consistent mass and subspace iteration.
+  with consistent mass and shift-invert subspace iteration. A direct reduced
+  stiffness factor is used when the plan budget fits; larger models and
+  `solver: cg` use deterministic preconditioned CG inner solves, with optional
+  `modal_shift_hz`. Modal diagnostics expose outer and inner iterations,
+  algorithm, shift, residual history and convergence.
 - Steady-state thermal analysis: 2D Q4 and 3D T10 conduction with nodal and
   surface heat flux, convection and heat generation.
 - Solver backends: optional Eigen sparse LDLT direct backend, dense Cholesky,
   preconditioned CG with Jacobi, SSOR, IC(0) and Block Jacobi, plus an optional
   plugin boundary for external CHOLMOD and MUMPS direct libraries when found at
-  build time (never bundled). Parallel deterministic CSR compression and
+  build time (never bundled; exercised by a dedicated Ubuntu CI job). Parallel deterministic CSR compression and
   vector, Jacobi and block-Jacobi updates preserve thread-count hash equality.
   Grid size memory is estimated with `plan` before solving.
 - Meshes: Gmsh ASCII v4.x `.msh` and mesh `.json`. Unsupported or skipped
@@ -158,7 +162,7 @@ terminate children over budget or timeout.
 ```text
 include is public through src/ (installed under include/crucible)
 src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               134 Google Test checks (kernel, verification, contract, plots, MCP, C ABI) plus C ABI smoke
+tests/               137 Google Test checks (kernel, verification, contract, plots, MCP, C ABI, modal) plus C ABI smoke
 schema/              job-v1 and result-v1 JSON schemas
 examples/            sample jobs, small lug bracket mesh and batch manifest
 docs/agent-usage.md  full agent and contract reference
@@ -174,6 +178,8 @@ cmake/               package configuration template
 ctest --test-dir build --output-on-failure
 python3 scripts/measure_resources.py --quick
 python3 scripts/measure_resources.py --baseline scripts/resource-baseline.json
+python3 scripts/benchmark_scale.py --quick
+python3 scripts/benchmark_scale.py
 ```
 
 The suite covers elements, patch tests, beam, Cook membrane, plate with hole,
@@ -186,16 +192,18 @@ plot metadata and PNG validity, MCP tool generation and structured errors.
 Progress events with pollable status, acceptance criteria, `check`,
 convergence studies with GCI, validated scope packs, `vv_manifest.json`,
 declared `mm-t-s` static and modal units, optional CHOLMOD/MUMPS solver backend
-plugins, a versioned C ABI, a thin Python CLI wrapper and built-in V&V
+plugins, iterative shift-invert modal scaling validated to a 110k DOF T10
+benchmark, a versioned C ABI, a thin Python CLI wrapper and built-in V&V
 benchmarks are available. Artifact archive packaging remains planned. Further
 planned families include transient dynamics, nonlinear, contact, buckling,
 plasticity, adaptive refinement, thermoelastic coupling and project
 applications.
 
 Current limits: static and modal accept SI or mm-t-s; thermal accepts SI only.
-2D thermal is Q4 only, 3D thermal is T10 only, modal is Q4/T4/T10 only, no GPU
-or WASM solving, and C ABI calls are serialized per process. See
-`docs/agent-usage.md` for the complete list.
+2D thermal is Q4 only, 3D thermal is T10 only, modal is Q4/T4/T10 only, modal
+benchmarks are validated through 110,565 DOF, no GPU or WASM solving, and C ABI
+calls are serialized per process. See `docs/agent-usage.md` for the complete
+list.
 
 ## License
 

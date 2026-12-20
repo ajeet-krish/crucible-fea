@@ -116,6 +116,12 @@
       "maximum": 1000,
       "default": 10
     },
+    "modal_shift_hz": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0,
+      "description": "Optional shift in Hz for modal shift-invert subspace iteration. Default 0 is the safe zero shift for the lowest modes; keep any positive shift below the lowest natural frequency so the shifted operator stays positive definite for iterative CG."
+    },
     "heat_source": {
       "type": "number",
       "default": 0.0,

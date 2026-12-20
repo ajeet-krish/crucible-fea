@@ -1159,15 +1159,35 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 } else if (j.analysis == "modal") {
                     const auto modal_t0 = std::chrono::steady_clock::now();
                     auto K_csr = fea::assemble(m, j.integration).to_csr();
-                    auto modal = dynamics::modal_analysis(m, K_csr, j.modal_modes, 100, 1e-8);
+                    dynamics::ModalConfig modal_cfg;
+                    modal_cfg.solver = plan.solver;
+                    modal_cfg.prec = plan.prec;
+                    modal_cfg.cg_max_iter = j.cg_max_iter;
+                    modal_cfg.cg_tol = j.cg_tol;
+                    modal_cfg.shift_hz = j.modal_shift_hz;
+                    auto modal = dynamics::modal_analysis(m, K_csr, j.modal_modes, 100, 1e-8,
+                                                          modal_cfg);
                     const double modal_ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - modal_t0).count();
+                    const bool modal_cg = (modal.solver_path == LinearSolverType::CG);
                     solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
-                    solver_obj.set("used", json::Value::string(resources::solver_name(plan.solver)));
-                    solver_obj.set("preconditioner", json::Value::string("n/a (subspace iteration)"));
+                    solver_obj.set("used", json::Value::string(resources::solver_name(modal.solver_path)));
+                    solver_obj.set("preconditioner", json::Value::string(
+                        modal_cg ? preconditioners::preconditioner_name(modal.prec_used)
+                                 : "n/a (direct subspace)"));
+                    solver_obj.set("algorithm", json::Value::string(modal.algorithm));
+                    solver_obj.set("shift_hz", json::Value::number(modal.shift_hz));
                     solver_obj.set("iterations", json::Value::number(modal.iterations));
+                    solver_obj.set("inner_iterations", json::Value::number(modal.inner_iterations));
                     solver_obj.set("converged", json::Value::boolean(modal.converged));
+                    solver_obj.set("inner_converged", json::Value::boolean(modal.inner_converged));
                     solver_obj.set("solve_time_ms", json::Value::number(modal_ms));
+                    if (!modal.iteration_residuals.empty()) {
+                        json::Value hist = json::Value::array();
+                        for (double rv : modal.iteration_residuals)
+                            hist.push(json::Value::number(rv));
+                        solver_obj.set("residual_history", std::move(hist));
+                    }
 
                     results.set("num_modes", json::Value::number(modal.num_modes));
                     json::Value freqs = json::Value::array();

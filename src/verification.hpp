@@ -679,7 +679,7 @@ inline Bundle verify_modal(const job::Job& j, const Mesh& m,
                            bool eigen_residual_available, const ThresholdRequest& tr) {
     Bundle b;
     b.analysis = "modal";
-    b.vv_pack = "vv-modal-v2";
+    b.vv_pack = "vv-modal-v3";
     const double eigen_tol = requested_or_default(tr.has_residual, tr.residual, EIGEN_RESIDUAL_TOL,
                                                    "job.verification.residual_tolerance");
     if (tr.has_residual) {

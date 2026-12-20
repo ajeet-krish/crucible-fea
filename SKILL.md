@@ -30,6 +30,11 @@ Do not call solver drivers directly.
   600 s. Keep defaults unless the user asks otherwise.
 - Callable analyses are stable: `static`, `modal`, `thermal`. Other families are
   declared `planned` in `capabilities` and rejected with `not_supported`.
+- Modal jobs use direct or iterative shift-invert subspace iteration; `solver:
+  cg` forces iterative preconditioned CG, `modal_shift_hz` is optional (default
+  0, keep positive shifts below the first natural frequency), and results
+  report algorithm, outer/inner iterations, convergence and residual history.
+  Validated scope is `vv-modal-v3` through the 110k DOF T10 benchmark.
 
 ## Fast path
 
