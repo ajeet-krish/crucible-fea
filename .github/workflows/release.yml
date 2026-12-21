@@ -1,0 +1,189 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-binaries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+            plat_tag: macosx_14_0_arm64
+          - os: ubuntu-latest
+            target: linux-x86_64
+            plat_tag: manylinux_2_39_x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            plat_tag: manylinux_2_39_aarch64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libomp-dev libeigen3-dev zlib1g-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp eigen
+
+      - name: Configure and build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: Package release tarball
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="v1.0.0-dev"
+          fi
+          STAGE="dist_stage"
+          mkdir -p "$STAGE/bin"
+          cp build/crucible "$STAGE/bin/crucible"
+          cp SKILL.md LICENSE README.md "$STAGE/"
+          cp -r schema "$STAGE/schema"
+          mkdir -p dist
+          tar -czf "dist/crucible-${TAG}-${TARGET}.tar.gz" -C "$STAGE" .
+
+      - name: Build binary-bundled Python wheel
+        run: |
+          python3 -m pip install --quiet build wheel
+          CRUCIBLE_BUNDLE_BIN="$PWD/build/crucible" python3 -m build --wheel python/ --outdir dist-wheels/
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist-wheels/*.whl
+
+  publish-release:
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download tarballs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum *.tar.gz > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true
+
+  publish-docker:
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+
+  publish-pypi:
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist-wheels
+          merge-multiple: true
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-wheels/
+
+  update-homebrew:
+    needs: publish-release
+    if: startsWith(github.ref, 'refs/tags/v') && secrets.HOMEBREW_TAP_TOKEN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release checksums
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Update ajeet-krish/homebrew-tap formula
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          SHA_DARWIN=$(sha256sum "release-assets/crucible-${TAG}-darwin-arm64.tar.gz" | awk '{print $1}')
+          SHA_LINUX_X64=$(sha256sum "release-assets/crucible-${TAG}-linux-x86_64.tar.gz" | awk '{print $1}')
+          SHA_LINUX_ARM=$(sha256sum "release-assets/crucible-${TAG}-linux-arm64.tar.gz" | awk '{print $1}')
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/ajeet-krish/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp packaging/homebrew/crucible-fea.rb tap/Formula/crucible-fea.rb || true
+          sed -i "s/version \".*\"/version \"${VER}\"/" tap/Formula/crucible-fea.rb
+          sed -i "s/REPLACE_WITH_DARWIN_ARM64_SHA256/${SHA_DARWIN}/" tap/Formula/crucible-fea.rb
+          sed -i "s/REPLACE_WITH_LINUX_X86_64_SHA256/${SHA_LINUX_X64}/" tap/Formula/crucible-fea.rb
+          sed -i "s/REPLACE_WITH_LINUX_ARM64_SHA256/${SHA_LINUX_ARM}/" tap/Formula/crucible-fea.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/crucible-fea.rb
+          git commit -m "chore: update crucible-fea to ${TAG}" || exit 0
+          git push

@@ -6,6 +6,17 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 ## [Unreleased]
 
 ### Added
+- `sim-contract-v2` alignment: mandatory `--approve <plan_hash>` gate on `run`,
+  idempotent reuse (`reused: true`), `assumptions` and `confirmations_needed` in
+  `plan`, structured `error.next` recovery commands, `doctor`, `show`, `sweep`,
+  `help <cmd> --json`, and `geometry`/`mesh` forwarding to external `anvil`.
+- Promoted `thermoelastic`, `buckling`, `plasticity`, and `contact` analyses to
+  `stable` with fail-closed verification and V&V packs (`vv-thermoelastic-v1`,
+  `vv-buckling-v1`, `vv-plasticity-v1`, `vv-contact-v1`).
+- Release packaging and distribution: `.github/workflows/release.yml` (macOS
+  arm64, Linux x64/arm64 tarballs + SHA256SUMS, GHCR multi-arch Docker image,
+  PyPI Trusted Publishing binary-bundled wheels, Homebrew tap formula),
+  `packaging/install.sh`, and `scripts/agent_eval.py` Tier 1 evaluation harness.
 - Iterative shift-invert subspace modal solver for large models: `solver: cg`
   forces preconditioned CG inner solves, `solver: auto` uses the direct reduced
   stiffness factor when the plan memory fits and otherwise plans the iterative

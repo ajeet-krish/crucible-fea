@@ -191,12 +191,15 @@ class Crucible:
         env = os.environ.get("CRUCIBLE_EXE")
         if env:
             return env
-        found = shutil.which("crucible")
-        if found:
-            return found
+        bundled = Path(__file__).resolve().parent / "bin" / "crucible"
+        if bundled.is_file():
+            return str(bundled)
         repo_exe = Path(__file__).resolve().parents[2] / "build" / "crucible"
         if repo_exe.is_file():
             return str(repo_exe)
+        found = shutil.which("crucible")
+        if found:
+            return found
         return "crucible"
 
     def _run_raw(self, args: Sequence[str]) -> tuple[int, str, str, Dict[str, Any]]:
@@ -360,3 +363,12 @@ class Crucible:
 
     def batch(self, manifest: str) -> Dict[str, Any]:
         return self.call("batch", manifest)
+
+
+def cli_main() -> int:
+    """Entry point forwarding CLI arguments to the resolved crucible binary."""
+    import sys
+
+    exe = Crucible._resolve_executable()
+    proc = subprocess.run([exe] + sys.argv[1:])
+    raise SystemExit(proc.returncode)

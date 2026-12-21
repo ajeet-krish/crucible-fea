@@ -43,6 +43,9 @@ jobs:
           python3 -m pip install --quiet tiktoken
           python3 scripts/measure_agent_tokens.py --check --require-tokens
 
+      - name: Agent evaluation harness (scripted Tier 1)
+        run: python3 scripts/agent_eval.py --mode scripted --check
+
       - name: Scale benchmark smoke
         run: python3 scripts/benchmark_scale.py
 

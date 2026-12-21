@@ -68,6 +68,29 @@ repository: https://github.com/ajeet-krish/FEA-studies
 
 The capability registry is the authoritative list. Run `crucible capabilities`.
 
+## Installation
+
+Prebuilt binaries and packages are published on version tags:
+
+- **Homebrew (macOS Apple Silicon & Linux):**
+  ```sh
+  brew install ajeet-krish/tap/crucible-fea
+  ```
+- **PyPI (binary-bundled wheel, zero compiler required):**
+  ```sh
+  pip install crucible-fea
+  ```
+- **Shell installer (GitHub Releases with SHA-256 verification):**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/ajeet-krish/crucible-fea/main/packaging/install.sh | sh
+  ```
+- **Container (GHCR with `crucible` + `gmsh`):**
+  ```sh
+  docker run --rm ghcr.io/ajeet-krish/crucible-fea:latest doctor
+  ```
+
+For STEP CAD-to-mesh automation, install [anvil-mesh](https://github.com/ajeet-krish/anvil-mesh) and `gmsh`.
+
 ## Build
 
 Requirements: CMake 3.15+, a C++20 compiler, OpenMP. Eigen3 is optional but

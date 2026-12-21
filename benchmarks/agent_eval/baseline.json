@@ -1,0 +1,65 @@
+{
+  "schema_version": "1",
+  "mode": "scripted",
+  "total": 6,
+  "passed": 6,
+  "failed": 0,
+  "total_calls": 16,
+  "total_stdout_bytes": 29693,
+  "tasks": [
+    {
+      "id": "T1_bracket_step_to_verified",
+      "passed": true,
+      "skipped": false,
+      "calls": 4,
+      "stdout_bytes": 6281,
+      "elapsed_ms": 417.5,
+      "verdict": "verified"
+    },
+    {
+      "id": "T2_lug_static_approval_and_reuse",
+      "passed": true,
+      "skipped": false,
+      "calls": 4,
+      "stdout_bytes": 7803,
+      "elapsed_ms": 336.83,
+      "verdict": "verified"
+    },
+    {
+      "id": "T3_thermoelastic_bar",
+      "passed": true,
+      "skipped": false,
+      "calls": 2,
+      "stdout_bytes": 4051,
+      "elapsed_ms": 58.21,
+      "verdict": "verified"
+    },
+    {
+      "id": "T4_euler_buckling",
+      "passed": true,
+      "skipped": false,
+      "calls": 2,
+      "stdout_bytes": 3872,
+      "elapsed_ms": 55.71,
+      "verdict": "verified"
+    },
+    {
+      "id": "T5_t10_plasticity",
+      "passed": true,
+      "skipped": false,
+      "calls": 2,
+      "stdout_bytes": 3758,
+      "elapsed_ms": 5435.3,
+      "verdict": "verified"
+    },
+    {
+      "id": "T6_q4_contact",
+      "passed": true,
+      "skipped": false,
+      "calls": 2,
+      "stdout_bytes": 3928,
+      "elapsed_ms": 54.41,
+      "verdict": "verified"
+    }
+  ]
+}

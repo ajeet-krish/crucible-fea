@@ -118,6 +118,20 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(ctx.exception.exit_code, 7)
         self.assertEqual(ctx.exception.code, "io_error")
 
+    def test_executable_resolution_prefers_env_then_bundled(self):
+        old = os.environ.get("CRUCIBLE_EXE")
+        try:
+            os.environ["CRUCIBLE_EXE"] = "/custom/crucible"
+            self.assertEqual(Crucible._resolve_executable(), "/custom/crucible")
+            os.environ.pop("CRUCIBLE_EXE", None)
+            resolved = Crucible._resolve_executable()
+            self.assertTrue(resolved.endswith("crucible"))
+        finally:
+            if old is not None:
+                os.environ["CRUCIBLE_EXE"] = old
+            else:
+                os.environ.pop("CRUCIBLE_EXE", None)
+
         bad = self.tmp / "bad_job.json"
         bad.write_text(
             json.dumps({"schema_version": 1, "name": "bad", "unknown_field": 1})
