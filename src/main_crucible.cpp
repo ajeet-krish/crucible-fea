@@ -346,6 +346,7 @@ struct ParsedFlags {
     bool all = false;
     bool run_vv = false;
     std::string section;
+    std::string set_name;
     std::string positional;
 };
 
@@ -372,6 +373,8 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
             pf.run_vv = true;
         } else if (arg == "--section") {
             pf.section = need_value(arg);
+        } else if (arg == "--set") {
+            pf.set_name = need_value(arg);
         } else if (arg == "--overwrite") {
             pf.ov.overwrite = true;
         } else if (arg == "--force-budget") {
@@ -522,6 +525,15 @@ int dispatch(int argc, char* argv[]) {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "run", "report requires a run directory path");
         return cli::report_command(pf.positional, pf.pretty);
+    }
+    if (cmd == "export-surface") {
+        if (pf.positional.empty())
+            job::fail(2, "usage_error", "run", "export-surface requires a run directory path");
+        return cli::export_surface_command(
+            pf.positional,
+            pf.set_name,
+            pf.ov.has_out ? pf.ov.out_dir.string() : "",
+            pf.pretty);
     }
     if (cmd == "status") {
         if (pf.positional.empty())

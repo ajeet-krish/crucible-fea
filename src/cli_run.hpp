@@ -734,6 +734,136 @@ inline int vv_command(bool run_cases, bool pretty) {
     }
 }
 
+inline int export_surface_command(
+    const std::string& run_dir_str,
+    const std::string& set_name,
+    const std::string& out_dir_str,
+    bool pretty)
+{
+    try {
+        if (out_dir_str.empty()) {
+            job::fail(2, "usage_error", "--out", "export-surface requires --out <bundle_dir>");
+        }
+        fs::path run_dir(run_dir_str);
+        fs::path res_path = run_dir / "result.json";
+        if (!fs::exists(res_path)) {
+            job::fail(7, "io_error", "run", "result.json not found in " + run_dir.string());
+        }
+        json::Value res = json::Value::parse_file(res_path.string());
+        const std::string analysis = res.contains("analysis") ? res.at("analysis").as_string() : "static";
+        const std::string run_id = res.contains("name") ? res.at("name").as_string() : run_dir.filename().string();
+
+        fs::path mesh_json_path = run_dir / "mesh.json";
+        if (!fs::exists(mesh_json_path)) {
+            job::fail(7, "io_error", "mesh", "mesh.json not found in " + run_dir.string());
+        }
+        json::Value mesh_j = json::Value::parse_file(mesh_json_path.string());
+        const int dim = mesh_j.contains("dim") ? static_cast<int>(mesh_j.at("dim").as_int()) : 3;
+        const auto& j_nodes = mesh_j.at("nodes").arr_val;
+        const size_t total_nodes = j_nodes.size();
+
+        std::vector<int> selected_ids;
+        const std::string eff_set = set_name.empty() ? "all" : set_name;
+        if (eff_set == "all") {
+            selected_ids.reserve(total_nodes);
+            for (size_t i = 0; i < total_nodes; ++i) selected_ids.push_back(static_cast<int>(i));
+        } else {
+            std::string msh_file;
+            if (res.contains("mesh") && res.at("mesh").is_object() && res.at("mesh").contains("path")) {
+                msh_file = res.at("mesh").at("path").as_string();
+            }
+            if (msh_file.empty() || !fs::exists(msh_file)) {
+                job::fail(7, "io_error", "mesh",
+                          "original mesh file required to resolve named set '" + eff_set + "'");
+            }
+            Mesh m = gmsh_io::load_msh(msh_file);
+            if (auto it = m.node_sets.find(eff_set); it != m.node_sets.end()) {
+                selected_ids = it->second;
+            } else if (auto sit = m.surface_sets.find(eff_set); sit != m.surface_sets.end()) {
+                std::set<int> uniq;
+                for (const auto& f : sit->second) {
+                    for (int nid : f) uniq.insert(nid);
+                }
+                selected_ids.assign(uniq.begin(), uniq.end());
+            } else {
+                job::fail(4, "validation_error", "--set",
+                          "surface/node set '" + eff_set + "' not found in mesh");
+            }
+        }
+
+        std::vector<std::array<double, 3>> points;
+        points.reserve(selected_ids.size());
+        for (int nid : selected_ids) {
+            const auto& n = j_nodes[static_cast<size_t>(nid)];
+            points.push_back({
+                n.at("x").as_double(),
+                n.at("y").as_double(),
+                n.contains("z") ? n.at("z").as_double() : 0.0
+            });
+        }
+
+        std::vector<std::array<double, 3>> disp_out;
+        fs::path disp_path = run_dir / "displacement.json";
+        if (fs::exists(disp_path)) {
+            json::Value dj = json::Value::parse_file(disp_path.string());
+            const auto& dnodes = dj.at("nodes").arr_val;
+            if (dnodes.size() == total_nodes) {
+                disp_out.reserve(selected_ids.size());
+                for (int nid : selected_ids) {
+                    const auto& dn = dnodes[static_cast<size_t>(nid)];
+                    disp_out.push_back({
+                        dn.at("ux").as_double(),
+                        dn.at("uy").as_double(),
+                        dn.contains("uz") ? dn.at("uz").as_double() : 0.0
+                    });
+                }
+            }
+        }
+
+        std::vector<double> temp_out;
+        fs::path temp_path = run_dir / "temperature.json";
+        if (fs::exists(temp_path)) {
+            json::Value tj = json::Value::parse_file(temp_path.string());
+            const auto& tarr = tj.at("temperature").arr_val;
+            if (tarr.size() == total_nodes) {
+                temp_out.reserve(selected_ids.size());
+                for (int nid : selected_ids) {
+                    temp_out.push_back(tarr[static_cast<size_t>(nid)].as_double());
+                }
+            }
+        }
+
+        if (disp_out.empty() && temp_out.empty()) {
+            job::fail(7, "io_error", "run",
+                      "no displacement.json or temperature.json field outputs found in " + run_dir.string());
+        }
+
+        const std::string fhash = surface_exchange::write_bundle(
+            out_dir_str, run_id, eff_set, dim, points, disp_out, temp_out, analysis);
+
+        json::Value fields_list = json::Value::array();
+        if (!disp_out.empty()) fields_list.push(json::Value::string("displacement_m"));
+        if (!temp_out.empty()) fields_list.push(json::Value::string("temperature_k"));
+
+        json::Value out = json::Value::object();
+        out.set("status", json::Value::string("ok"));
+        out.set("manifest", json::Value::string((fs::path(out_dir_str) / "manifest.json").string()));
+        out.set("surface_name", json::Value::string(eff_set));
+        out.set("points", json::Value::number(static_cast<double>(points.size())));
+        out.set("fields", std::move(fields_list));
+        out.set("fields_hash", json::Value::string(fhash));
+        print_json(out, pretty);
+        return 0;
+    } catch (const job::JobException& e) {
+        print_json(job::error_json(e.failure), pretty);
+        return e.failure.exit_code;
+    } catch (const std::exception& e) {
+        job::JobFailure f{"io_error", e.what(), "", "", 7};
+        print_json(job::error_json(f), pretty);
+        return 7;
+    }
+}
+
 inline int report_command(const std::string& run_dir_arg, bool pretty) {
     try {
         fs::path dir = fs::absolute(run_dir_arg).lexically_normal();

@@ -215,6 +215,8 @@ inline const std::vector<CommandCapability>& commands() {
          {"--pretty"}, false},
         {"report", "Render Markdown and self-contained HTML from result.json", {"run"},
          {"--pretty"}, true},
+        {"export-surface", "Export solid surface fields to fsi-cht-exchange-v1", {"run"},
+         {"--set", "--out", "--pretty"}, false},
         {"status", "Read pollable run status JSON for a run directory or output_dir", {"run"},
          {"--pretty"}, false},
         {"vv", "List validated scope packs and benchmarks or run built-in V&V benchmarks", {},

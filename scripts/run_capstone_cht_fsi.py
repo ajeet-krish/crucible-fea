@@ -222,11 +222,140 @@ def run_vortex_and_export(
     return {"run": run_res, "export": exp_res}
 
 
+def run_two_way_cht(
+    work: Path,
+    mesh_path: Path,
+    vortex_bin: str,
+    crucible_bin: str,
+    couple_script: Path,
+    max_iter: int = 6,
+    tol: float = 1e-4,
+) -> dict:
+    """Aitken-relaxed two-way partitioned CHT + thermoelasticity coupling loop."""
+    history = []
+    prev_relaxed: list[float] | None = None
+    prev_r: list[float] | None = None
+    omega = 0.7
+    wall_bundle_path: str | None = None
+    converged = False
+    final_rel = 1.0
+
+    for k in range(1, max_iter + 1):
+        case_k = work / f"heatsink_case_iter_{k}.json"
+        write_vortex_case(case_k)
+        if wall_bundle_path is not None:
+            c_obj = json.loads(case_k.read_text(encoding="utf-8"))
+            c_obj["thermal"]["wall_exchange_file"] = wall_bundle_path
+            case_k.write_text(json.dumps(c_obj, indent=2), encoding="utf-8")
+
+        cfd_dir = work / f"tw_cfd_{k}"
+        cfd_ex = work / f"tw_ex_cfd_{k}"
+        run_vortex_and_export(vortex_bin, case_k, "cht", 120, cfd_dir, cfd_ex)
+
+        fea_dir = work / f"tw_fea_{k}"
+        fea_job = work / f"tw_fea_job_{k}.json"
+        fea_job.write_text(json.dumps({
+            "schema_version": 1,
+            "name": f"heatsink_tw_cht_{k}",
+            "mesh": str(mesh_path),
+            "units": "SI",
+            "analysis": "thermoelastic",
+            "material": {
+                "E": 68.9e9,
+                "nu": 0.33,
+                "rho": 2700.0,
+                "k": 167.0,
+                "alpha": 2.36e-5,
+                "thickness": 0.02,
+            },
+            "t_ref": 298.15,
+            "solver": "auto",
+            "boundary_conditions": [
+                {"type": "constraint", "set": "base_fixed"},
+                {"type": "temperature", "set": "base_fixed", "value": 353.15},
+                {
+                    "type": "convection",
+                    "set": "wetted_surface",
+                    "exchange_file": str(cfd_ex / "manifest.json"),
+                    "exchange_max_distance_m": 0.03,
+                },
+            ],
+            "resources": {"profile": "balanced"},
+            "vtk": False,
+        }, indent=2), encoding="utf-8")
+
+        couple_res = run_json([
+            sys.executable, str(couple_script),
+            "--exchange", str(cfd_ex),
+            "--fea-job", str(fea_job),
+            "--crucible-bin", crucible_bin,
+            "--out", str(fea_dir),
+            "--approve",
+        ])
+        if couple_res.get("verdict") != "verified":
+            raise RuntimeError(f"two-way iter {k} FEA did not verify: {couple_res}")
+
+        solid_ex = work / f"tw_ex_solid_{k}"
+        run_json([
+            crucible_bin, "export-surface", str(fea_dir),
+            "--set", "wetted_surface",
+            "--out", str(solid_ex),
+        ])
+        solid_manifest = json.loads((solid_ex / "manifest.json").read_text(encoding="utf-8"))
+        t_solid = [float(x) for x in solid_manifest["fields"]["temperature_k"]]
+
+        if prev_relaxed is None:
+            r_k = [0.0 for _ in t_solid]
+            rel_err = 1.0
+            t_relaxed = list(t_solid)
+        else:
+            r_k = [t_solid[i] - prev_relaxed[i] for i in range(len(t_solid))]
+            max_t = max(abs(x) for x in t_solid) or 1.0
+            rel_err = max(abs(x) for x in r_k) / max_t
+            if prev_r is not None and k >= 3:
+                dr = [r_k[i] - prev_r[i] for i in range(len(r_k))]
+                denom = sum(d * d for d in dr)
+                if denom > 1e-24:
+                    num = sum(prev_r[i] * dr[i] for i in range(len(dr)))
+                    omega = max(0.1, min(1.0, -omega * num / denom))
+            t_relaxed = [prev_relaxed[i] + omega * r_k[i] for i in range(len(t_solid))]
+
+        final_rel = rel_err
+        metrics = couple_res.get("metrics", {})
+        history.append({
+            "iter": k,
+            "omega": round(omega, 4),
+            "rel_residual": rel_err,
+            "min_temperature_k": metrics.get("min_temperature_k"),
+            "max_temperature_k": metrics.get("max_temperature_k"),
+            "max_von_mises_pa": metrics.get("max_von_mises_pa"),
+        })
+
+        relaxed_dir = work / f"tw_relaxed_{k}"
+        relaxed_dir.mkdir(parents=True, exist_ok=True)
+        solid_manifest["fields"]["temperature_k"] = t_relaxed
+        (relaxed_dir / "manifest.json").write_text(json.dumps(solid_manifest, indent=2), encoding="utf-8")
+        wall_bundle_path = str(relaxed_dir / "manifest.json")
+
+        prev_relaxed = t_relaxed
+        prev_r = r_k
+        if k >= 2 and rel_err <= tol:
+            converged = True
+            break
+
+    return {
+        "converged": converged,
+        "iterations": len(history),
+        "final_rel_residual": final_rel,
+        "history": history,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run live cross-solver CHT+thermoelasticity and FSI capstone across anvil, vortex, and crucible."
     )
-    parser.add_argument("--mode", choices=["all", "cht", "fsi"], default="all")
+    parser.add_argument("--mode", choices=["all", "cht", "fsi", "two-way-cht"], default="all")
     parser.add_argument("--work-dir", default="/tmp/crucible_vortex_capstone")
     parser.add_argument("--anvil-bin", default="/Users/ajeet/Projects/Tools/anvil-mesh/target/debug/anvil")
     parser.add_argument("--vortex-bin", default="/Users/ajeet/Projects/Tools/vortex-cfd/target/debug/vortex")
@@ -355,6 +484,11 @@ def main() -> int:
             "metrics": couple_res.get("metrics"),
             "report_html": couple_res.get("report_html"),
         }
+
+    if args.mode == "two-way-cht":
+        report["two_way_cht"] = run_two_way_cht(
+            work, mesh_path, args.vortex_bin, args.crucible_bin, couple_script
+        )
 
     print(json.dumps(report, indent=2))
     if not args.keep_work_dir:

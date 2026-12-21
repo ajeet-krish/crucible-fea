@@ -86,6 +86,7 @@ struct ExchangeBundle {
     std::vector<double> heat_flux_w_m2;
     std::vector<double> htc_w_m2k;
     std::vector<double> t_ref_k;
+    std::vector<std::array<double, 3>> displacement_m;
 };
 
 struct SampleResult {
@@ -274,6 +275,7 @@ inline ExchangeBundle load_bundle(const std::string& path) {
     parse_scalar_field(*fields, "heat_flux_w_m2", npts, b.heat_flux_w_m2);
     parse_scalar_field(*fields, "htc_w_m2k", npts, b.htc_w_m2k);
     parse_scalar_field(*fields, "t_ref_k", npts, b.t_ref_k);
+    parse_vec3_field(*fields, "displacement_m", npts, b.displacement_m);
 
     hashutil::Sha256 h;
     h.update(raw);
@@ -448,6 +450,94 @@ inline MappingStats measure_mapping_to_points(
     }
     stats.mean_dist_m = sum_d / static_cast<double>(targets.size());
     return stats;
+}
+
+inline std::string write_bundle(
+    const std::string& out_dir,
+    const std::string& source_run_id,
+    const std::string& surface_name,
+    int dimension,
+    const std::vector<std::array<double, 3>>& points,
+    const std::vector<std::array<double, 3>>& displacement_m,
+    const std::vector<double>& temperature_k,
+    const std::string& analysis)
+{
+    namespace fs = std::filesystem;
+    if (points.empty()) {
+        throw std::runtime_error("cannot write exchange bundle with 0 points");
+    }
+    if (!displacement_m.empty() && displacement_m.size() != points.size()) {
+        throw std::runtime_error("displacement_m length does not match points length");
+    }
+    if (!temperature_k.empty() && temperature_k.size() != points.size()) {
+        throw std::runtime_error("temperature_k length does not match points length");
+    }
+
+    json::Value pts_json = json::Value::array();
+    for (const auto& p : points) {
+        json::Value pt = json::Value::array();
+        pt.push(json::Value::number(p[0]));
+        pt.push(json::Value::number(p[1]));
+        pt.push(json::Value::number(p[2]));
+        pts_json.push(std::move(pt));
+    }
+
+    json::Value fields = json::Value::object();
+    if (!displacement_m.empty()) {
+        json::Value d_arr = json::Value::array();
+        for (const auto& d : displacement_m) {
+            json::Value v = json::Value::array();
+            v.push(json::Value::number(d[0]));
+            v.push(json::Value::number(d[1]));
+            v.push(json::Value::number(d[2]));
+            d_arr.push(std::move(v));
+        }
+        fields.set("displacement_m", std::move(d_arr));
+    }
+    if (!temperature_k.empty()) {
+        json::Value t_arr = json::Value::array();
+        for (double t : temperature_k) {
+            t_arr.push(json::Value::number(t));
+        }
+        fields.set("temperature_k", std::move(t_arr));
+    }
+
+    json::Value hash_obj = json::Value::object();
+    hash_obj.set("points", pts_json);
+    hash_obj.set("fields", fields);
+    hashutil::Sha256 h;
+    h.update(hash_obj.dump(false));
+    const std::string fields_hash = h.hex();
+
+    json::Value meta = json::Value::object();
+    meta.set("analysis", json::Value::string(analysis));
+
+    json::Value manifest = json::Value::object();
+    manifest.set("schema_version", json::Value::number(1));
+    manifest.set("contract", json::Value::string("fsi-cht-exchange-v1"));
+    manifest.set("units", json::Value::string("SI"));
+    manifest.set("source_solver", json::Value::string("crucible-fea"));
+    manifest.set("source_run_id", json::Value::string(source_run_id));
+    manifest.set("surface_name", json::Value::string(surface_name));
+    manifest.set("dimension", json::Value::number(dimension));
+    manifest.set("points", std::move(pts_json));
+    manifest.set("faces", json::Value::array());
+    manifest.set("fields", std::move(fields));
+    manifest.set("fields_hash", json::Value::string(fields_hash));
+    manifest.set("metadata", std::move(meta));
+
+    fs::path dir(out_dir);
+    fs::create_directories(dir);
+    fs::path dst = dir / "manifest.json";
+    fs::path tmp = dir / "manifest.json.tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary);
+        if (!ofs) throw std::runtime_error("cannot write " + tmp.string());
+        ofs << manifest.dump(true) << "\n";
+        if (!ofs.good()) throw std::runtime_error("failed writing " + tmp.string());
+    }
+    fs::rename(tmp, dst);
+    return fields_hash;
 }
 
 }  // namespace surface_exchange

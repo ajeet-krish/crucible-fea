@@ -6036,6 +6036,42 @@ TEST(SurfaceExchangeTest, SpatialGridMatchesBruteForceOn500Points) {
     }
 }
 
+TEST(SurfaceExchangeTest, ExportSurfaceProducesValidBundle) {
+    namespace fs = std::filesystem;
+    const std::string src = CRUCIBLE_SOURCE_DIR;
+    const fs::path job_path = fs::path(src) / "examples/fsi_cht/lug_cht_thermoelastic_job.json";
+    const fs::path out_dir = fs::temp_directory_path() / "crucible_export_surface_run";
+    const fs::path ex_dir = fs::temp_directory_path() / "crucible_export_surface_bundle";
+    fs::remove_all(out_dir);
+    fs::remove_all(ex_dir);
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = out_dir;
+    auto [rc, out] = run_cli_job_capture(job_path.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int exp_rc = cli::export_surface_command(out_dir.string(), "pin_bore", ex_dir.string(), false);
+    std::cout.rdbuf(old);
+    ASSERT_EQ(exp_rc, 0) << ss.str();
+
+    json::Value exp_j = json::Value::parse(ss.str());
+    EXPECT_EQ(exp_j.at("status").as_string(), "ok");
+    EXPECT_EQ(exp_j.at("surface_name").as_string(), "pin_bore");
+    EXPECT_GT(exp_j.at("points").as_int(), 0);
+
+    auto bundle = surface_exchange::load_bundle(ex_dir.string());
+    EXPECT_EQ(bundle.source_solver, "crucible-fea");
+    EXPECT_EQ(bundle.points.size(), bundle.temperature_k.size());
+    EXPECT_EQ(bundle.points.size(), bundle.displacement_m.size());
+    EXPECT_FALSE(bundle.fields_hash.empty());
+
+    fs::remove_all(out_dir);
+    fs::remove_all(ex_dir);
+}
+
 TEST(OneWayFsiE2ETest, LugPressureAndTractionFromExchangeBundle) {
     namespace fs = std::filesystem;
     const std::string src = CRUCIBLE_SOURCE_DIR;

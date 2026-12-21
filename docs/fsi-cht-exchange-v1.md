@@ -41,6 +41,9 @@ Every present array inside `fields` MUST have length equal to `points.length` an
 | `heat_flux_w_m2` | `[number, ...]` | `W/m2` | Normal wall heat flux. Positive values denote heat entering the solid domain. |
 | `htc_w_m2k` | `[number, ...]` | `W/(m2*K)` | Local convective heat transfer coefficient `h >= 0`, paired with `t_ref_k`. |
 | `t_ref_k` | `[number, ...]` | `K` | Local fluid reference / recovery / bulk temperature `T_ref` for convective flux `q = h * (T_ref - T)`. |
+| `displacement_m` | `[[ux, uy, uz], ...]` | `m` | Solid nodal displacement vector in global Cartesian `(x, y, z)` coordinates (solid-to-fluid two-way export). |
+
+For two-way partitioned CHT/FSI, `crucible export-surface <run_dir> [--set <name>] --out <bundle_dir>` exports `temperature_k` and/or `displacement_m`, which `vortex-cfd` ingests via `thermal.wall_exchange_file` in `case.json`.
 
 ## 4. Spatial Mapping & Fail-Closed Validation
 

@@ -96,6 +96,15 @@
         "t_ref_k": {
           "type": "array",
           "items": { "type": "number" }
+        },
+        "displacement_m": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number" }
+          }
         }
       }
     },

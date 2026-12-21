@@ -71,6 +71,7 @@ the run directory. `--pretty` is for humans and costs more tokens.
 
    Additional `sim-contract-v2` commands: `crucible doctor`,
    `crucible help <command> --json`, `crucible sweep <manifest.json>`,
+   `crucible export-surface <run_dir> [--set <name>] --out <bundle_dir>`,
    `crucible geometry inspect <file>`, and `crucible mesh generate <spec.json>`
    (delegating CAD/mesh operations to the external `anvil` CLI).
 
