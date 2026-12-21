@@ -93,7 +93,7 @@ def main() -> int:
     summary["run_exit_code"] = rc
     summary["verdict"] = run_res.get("verdict")
     summary["output_dir"] = out_dir
-    summary["metrics"] = run_res.get("metrics", {})
+    summary["metrics"] = run_res.get("results", run_res.get("metrics", {}))
     if report_res:
         summary["report_md"] = report_res.get("report_md")
         summary["report_html"] = report_res.get("report_html")
