@@ -173,11 +173,11 @@ inline void apply_surface_pressure(
         inward_normal);
 }
 
-// Uniform vector surface traction (Pa) integrated over T3/T6 faces
+// Spatially varying vector surface traction (Pa) integrated over T3/T6 faces
 inline void apply_surface_traction(
     Mesh& m,
     const std::vector<std::vector<int>>& faces,
-    const std::array<double, 3>& traction)
+    const std::function<std::array<double, 3>(const Node&)>& traction_fn)
 {
     double gu[6], gv[6], gw[6];
     TriGauss6::points(gu, gv, gw);
@@ -192,6 +192,7 @@ inline void apply_surface_traction(
             std::array<double, 3> n_hat;
             double j_area = 0.0;
             eval_face_geometry(m, face, gu[g], gv[g], N, pos, n_hat, j_area);
+            std::array<double, 3> traction = traction_fn(pos);
             double w_area = j_area * gw[g];
             for (int i = 0; i < nfn; ++i) {
                 nodal_f[i][0] += N[i] * traction[0] * w_area;
@@ -208,6 +209,17 @@ inline void apply_surface_traction(
             }
         }
     }
+}
+
+// Uniform vector surface traction (Pa) integrated over T3/T6 faces
+inline void apply_surface_traction(
+    Mesh& m,
+    const std::vector<std::vector<int>>& faces,
+    const std::array<double, 3>& traction)
+{
+    apply_surface_traction(
+        m, faces,
+        [traction](const Node&) { return traction; });
 }
 
 // Consistent volumetric body force f_b = integral(rho * N_i * accel(pos) * dV)

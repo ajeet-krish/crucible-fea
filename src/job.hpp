@@ -6,6 +6,7 @@
 #include "dynamics.hpp"
 #include "thermal.hpp"
 #include "thermal_3d.hpp"
+#include "surface_exchange.hpp"
 #include "vtk_export.hpp"
 #include "json.hpp"
 #include "hash.hpp"
@@ -168,7 +169,8 @@ inline const std::vector<std::string>& allowed_material_keys() {
 
 inline const std::vector<std::string>& allowed_bc_keys() {
     static const std::vector<std::string> v = {
-        "type", "set", "nodes", "master_nodes", "all", "dofs", "value", "components", "h", "T_inf"};
+        "type", "set", "nodes", "master_nodes", "all", "dofs", "value", "components", "h", "T_inf",
+        "exchange_file", "exchange_scale", "exchange_max_distance_m"};
     return v;
 }
 
@@ -290,6 +292,13 @@ struct BCSpec {
     double original_value = 0.0;
     bool components_converted = false;
     std::vector<double> original_components;
+    std::string exchange_file;
+    std::string resolved_exchange_file;
+    std::string exchange_hash;
+    std::string exchange_source_solver;
+    std::string exchange_surface_name;
+    double exchange_scale = 1.0;
+    double exchange_max_distance_m = 0.05;
 };
 
 struct Job {
@@ -818,10 +827,26 @@ inline Job load_job(const std::string& job_path) {
                 spec.components = number_array(b.at("components"), field + ".components");
             }
             spec.h = opt_number(b, "h", field, 0.0);
-            if (spec.type == "convection" && !b.find("T_inf")) {
+            spec.exchange_file = opt_string(b, "exchange_file", field, "");
+            spec.exchange_scale = opt_number(b, "exchange_scale", field, 1.0);
+            spec.exchange_max_distance_m = opt_number(b, "exchange_max_distance_m", field, 0.05);
+            if (!spec.exchange_file.empty()) {
+                fs::path ex_raw(spec.exchange_file);
+                fs::path ex_resolved = (ex_raw.is_absolute() ? ex_raw : (j.dir / ex_raw)).lexically_normal();
+                spec.resolved_exchange_file = ex_resolved.string();
+                try {
+                    auto bundle = surface_exchange::load_bundle(spec.resolved_exchange_file);
+                    spec.exchange_hash = bundle.computed_hash;
+                    spec.exchange_source_solver = bundle.source_solver;
+                    spec.exchange_surface_name = bundle.surface_name;
+                } catch (...) {
+                    // Deferred to validate_job for structured error reporting.
+                }
+            }
+            if (spec.type == "convection" && !b.find("T_inf") && spec.exchange_file.empty()) {
                 fail(3, "schema_error", field + ".T_inf",
-                     "convection boundary condition requires 'T_inf' (K)",
-                     "add \"T_inf\" to the boundary condition; 0 K is allowed only when stated explicitly");
+                     "convection boundary condition requires 'T_inf' (K) or 'exchange_file'",
+                     "add \"T_inf\" or \"exchange_file\" to the boundary condition");
             }
             spec.T_inf = opt_number(b, "T_inf", field, 0.0);
             if (j.non_si_units()) {
@@ -1418,6 +1443,72 @@ inline void validate_job(const Job& j, const Mesh& m) {
             (void)node_ids_for(j, m, bc);
         }
 
+        if (!bc.exchange_file.empty()) {
+            const bool supported_ex =
+                (t == "pressure" || t == "traction" || t == "temperature" ||
+                 t == "heat_flux" || t == "surface_flux" || t == "convection");
+            if (!supported_ex) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange_file is not supported for boundary condition type '" + t + "'",
+                     "use exchange_file on pressure, traction, temperature, heat_flux, surface_flux, or convection");
+            }
+            if (j.unit_system != "SI") {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange_file requires job.units == \"SI\"",
+                     "set \"units\": \"SI\" when importing fsi-cht-exchange-v1 bundles");
+            }
+            if (!std::isfinite(bc.exchange_scale)) {
+                fail(3, "schema_error", bc.field + ".exchange_scale",
+                     "exchange_scale must be finite");
+            }
+            if (!(bc.exchange_max_distance_m > 0.0) || !std::isfinite(bc.exchange_max_distance_m)) {
+                fail(3, "schema_error", bc.field + ".exchange_max_distance_m",
+                     "exchange_max_distance_m must be > 0");
+            }
+            surface_exchange::ExchangeBundle bundle;
+            try {
+                bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+            } catch (const std::exception& e) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     std::string("invalid exchange bundle: ") + e.what(),
+                     "ensure the path points to a valid fsi-cht-exchange-v1 manifest.json or directory");
+            }
+            if (t == "pressure" && bundle.pressure_pa.empty()) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange bundle does not contain fields.pressure_pa required for pressure BC");
+            } else if (t == "traction" && bundle.traction_pa.empty()) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange bundle does not contain fields.traction_pa required for traction BC");
+            } else if (t == "temperature" && bundle.temperature_k.empty()) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange bundle does not contain fields.temperature_k required for temperature BC");
+            } else if ((t == "heat_flux" || t == "surface_flux") && bundle.heat_flux_w_m2.empty()) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange bundle does not contain fields.heat_flux_w_m2 required for flux BC");
+            } else if (t == "convection" && (bundle.htc_w_m2k.empty() || bundle.t_ref_k.empty())) {
+                fail(4, "validation_error", bc.field + ".exchange_file",
+                     "exchange bundle must contain both fields.htc_w_m2k and fields.t_ref_k for convection BC");
+            }
+            std::vector<Node> target_pts;
+            if (t == "pressure" || t == "traction" || t == "surface_flux" || t == "convection") {
+                const auto& faces = faces_for(m, bc);
+                target_pts.reserve(faces.size());
+                for (const auto& f : faces) target_pts.push_back(surface_exchange::face_centroid(m, f));
+            } else {
+                auto ids = node_ids_for(j, m, bc);
+                target_pts.reserve(ids.size());
+                for (int nid : ids) target_pts.push_back(m.nodes[static_cast<size_t>(nid)]);
+            }
+            auto stats = surface_exchange::measure_mapping_to_points(bundle, target_pts);
+            if (stats.max_dist_m > bc.exchange_max_distance_m) {
+                fail(4, "validation_error", bc.field + ".exchange_max_distance_m",
+                     "exchange surface mapping distance (" + std::to_string(stats.max_dist_m) +
+                         " m) exceeds exchange_max_distance_m (" +
+                         std::to_string(bc.exchange_max_distance_m) + " m)",
+                     "check mesh alignment/units or increase exchange_max_distance_m if intentional");
+            }
+        }
+
         if (t == "constraint") {
             ++constraint_count;
             if (bc.has_dofs) {
@@ -1453,25 +1544,25 @@ inline void validate_job(const Job& j, const Mesh& m) {
                      "force uses 'components', not 'dofs' plus 'value'");
             }
         } else if (t == "pressure") {
-            if (!bc.has_value) {
+            if (!bc.has_value && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".value",
-                     "pressure requires a numeric 'value' (Pa)");
+                     "pressure requires a numeric 'value' (Pa) or 'exchange_file'");
             }
         } else if (t == "traction") {
-            if (bc.components.size() != 3) {
+            if (bc.components.size() != 3 && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".value",
-                     "traction requires a 3-entry vector (Pa)");
+                     "traction requires a 3-entry vector (Pa) or 'exchange_file'");
             }
         } else if (t == "temperature") {
             ++dirichlet_or_robin_count;
-            if (!bc.has_value) {
+            if (!bc.has_value && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".value",
-                     "temperature requires a numeric 'value' (K)");
+                     "temperature requires a numeric 'value' (K) or 'exchange_file'");
             }
         } else if (t == "heat_flux") {
-            if (!bc.has_value) {
+            if (!bc.has_value && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".value",
-                     "heat_flux requires a numeric 'value' (W, nodal)");
+                     "heat_flux requires a numeric 'value' (W, nodal) or 'exchange_file'");
             }
             if (dim != 2) {
                 fail(4, "validation_error", bc.field,
@@ -1479,15 +1570,15 @@ inline void validate_job(const Job& j, const Mesh& m) {
                      "use surface_flux (W/m2) on a 3D surface set");
             }
         } else if (t == "surface_flux") {
-            if (!bc.has_value) {
+            if (!bc.has_value && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".value",
-                     "surface_flux requires a numeric 'value' (W/m2, positive = into domain)");
+                     "surface_flux requires a numeric 'value' (W/m2, positive = into domain) or 'exchange_file'");
             }
         } else if (t == "convection") {
             ++dirichlet_or_robin_count;
-            if (bc.h <= 0.0) {
+            if (bc.h <= 0.0 && bc.exchange_file.empty()) {
                 fail(3, "schema_error", bc.field + ".h",
-                     "convection requires 'h' > 0 (W/m2K)");
+                     "convection requires 'h' > 0 (W/m2K) or 'exchange_file'");
             }
         }
     }
@@ -1631,11 +1722,33 @@ inline void apply_to_mesh(const Job& j, Mesh& m) {
             }
         } else if (bc.type == "pressure") {
             const auto& faces = faces_for(m, bc);
-            loads_3d::apply_surface_pressure(m, faces, bc.value, true);
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                const double scale = bc.exchange_scale;
+                loads_3d::apply_surface_pressure(
+                    m, faces,
+                    [bundle, scale](const Node& pos, const std::array<double, 3>&) {
+                        return scale * surface_exchange::sample_scalar(bundle, bundle.pressure_pa, pos).value;
+                    },
+                    true);
+            } else {
+                loads_3d::apply_surface_pressure(m, faces, bc.value, true);
+            }
         } else if (bc.type == "traction") {
             const auto& faces = faces_for(m, bc);
-            std::array<double, 3> tr = {bc.components[0], bc.components[1], bc.components[2]};
-            loads_3d::apply_surface_traction(m, faces, tr);
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                const double scale = bc.exchange_scale;
+                loads_3d::apply_surface_traction(
+                    m, faces,
+                    [bundle, scale](const Node& pos) {
+                        auto t = surface_exchange::sample_vec3(bundle, bundle.traction_pa, pos).value;
+                        return std::array<double, 3>{t[0] * scale, t[1] * scale, t[2] * scale};
+                    });
+            } else {
+                std::array<double, 3> tr = {bc.components[0], bc.components[1], bc.components[2]};
+                loads_3d::apply_surface_traction(m, faces, tr);
+            }
         }
     }
 }
@@ -1652,20 +1765,63 @@ inline ThermalBCs resolve_thermal_bcs(const Job& j, const Mesh& m) {
     for (const auto& bc : j.bcs) {
         if (bc.type == "temperature") {
             std::vector<int> ids = node_ids_for(j, m, bc);
-            for (int nid : ids) out.dirichlet.push_back({nid, bc.value});
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                for (int nid : ids) {
+                    const double val = surface_exchange::sample_scalar(
+                        bundle, bundle.temperature_k, m.nodes[static_cast<size_t>(nid)]).value;
+                    out.dirichlet.push_back({nid, val * bc.exchange_scale});
+                }
+            } else {
+                for (int nid : ids) out.dirichlet.push_back({nid, bc.value});
+            }
         } else if (bc.type == "heat_flux") {
             std::vector<int> ids = node_ids_for(j, m, bc);
-            for (int nid : ids) out.neumann_2d.push_back({nid, bc.value});
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                for (int nid : ids) {
+                    const double val = surface_exchange::sample_scalar(
+                        bundle, bundle.heat_flux_w_m2, m.nodes[static_cast<size_t>(nid)]).value;
+                    out.neumann_2d.push_back({nid, val * bc.exchange_scale});
+                }
+            } else {
+                for (int nid : ids) out.neumann_2d.push_back({nid, bc.value});
+            }
         } else if (bc.type == "surface_flux") {
             thermal_3d::Thermal3DSurfaceFlux f;
             f.faces = faces_for(m, bc);
-            f.q_n = bc.value;
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                f.face_q_n.reserve(f.faces.size());
+                for (const auto& face : f.faces) {
+                    Node c = surface_exchange::face_centroid(m, face);
+                    f.face_q_n.push_back(
+                        bc.exchange_scale *
+                        surface_exchange::sample_scalar(bundle, bundle.heat_flux_w_m2, c).value);
+                }
+            } else {
+                f.q_n = bc.value;
+            }
             out.flux_3d.push_back(std::move(f));
         } else if (bc.type == "convection") {
             thermal_3d::Thermal3DConvection c;
             c.faces = faces_for(m, bc);
-            c.h = bc.h;
-            c.T_inf = bc.T_inf;
+            if (!bc.resolved_exchange_file.empty()) {
+                auto bundle = surface_exchange::load_bundle(bc.resolved_exchange_file);
+                c.face_h.reserve(c.faces.size());
+                c.face_T_inf.reserve(c.faces.size());
+                for (const auto& face : c.faces) {
+                    Node ctr = surface_exchange::face_centroid(m, face);
+                    c.face_h.push_back(
+                        bc.exchange_scale *
+                        surface_exchange::sample_scalar(bundle, bundle.htc_w_m2k, ctr).value);
+                    c.face_T_inf.push_back(
+                        surface_exchange::sample_scalar(bundle, bundle.t_ref_k, ctr).value);
+                }
+            } else {
+                c.h = bc.h;
+                c.T_inf = bc.T_inf;
+            }
             out.convection_3d.push_back(std::move(c));
         }
     }
@@ -1818,6 +1974,19 @@ inline std::string compute_plan_hash(const Job& j, const Mesh& m, const Plan& p)
     canon.set("threads", json::Value::number(p.budget.threads));
     canon.set("memory_mb", json::Value::number(p.budget.memory_mb));
     canon.set("timeout_s", json::Value::number(p.budget.wall_timeout_s));
+    json::Value ex_arr = json::Value::array();
+    for (const auto& bc : j.bcs) {
+        if (bc.exchange_file.empty()) continue;
+        json::Value ex = json::Value::object();
+        ex.set("file", json::Value::string(bc.resolved_exchange_file));
+        ex.set("hash", json::Value::string(bc.exchange_hash));
+        ex.set("scale", json::Value::number(bc.exchange_scale));
+        ex.set("max_dist_m", json::Value::number(bc.exchange_max_distance_m));
+        ex_arr.push(std::move(ex));
+    }
+    if (!ex_arr.arr_val.empty()) {
+        canon.set("exchange_bcs", std::move(ex_arr));
+    }
     hashutil::Sha256 h;
     h.update(canon.dump(false));
     return h.hex();
@@ -1897,6 +2066,21 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
         a2.set("basis", json::Value::string("shared plan/runtime solver selection"));
         assumptions.push(std::move(a2));
     }
+    for (size_t i = 0; i < j.bcs.size(); ++i) {
+        const auto& bc = j.bcs[i];
+        if (bc.exchange_file.empty()) continue;
+        json::Value ax = json::Value::object();
+        ax.set("id", json::Value::string("surface_exchange_" + std::to_string(i)));
+        ax.set("field", json::Value::string(bc.field + ".exchange_file"));
+        ax.set("value", json::Value::string(bc.resolved_exchange_file));
+        ax.set("basis", json::Value::string(
+            "fsi-cht-exchange-v1 bundle from " +
+            (bc.exchange_source_solver.empty() ? std::string("external") : bc.exchange_source_solver) +
+            " (surface=" + bc.exchange_surface_name +
+            ", sha256=" + bc.exchange_hash.substr(0, 12) +
+            ", max_dist_m=" + std::to_string(bc.exchange_max_distance_m) + ")"));
+        assumptions.push(std::move(ax));
+    }
     out.set("assumptions", std::move(assumptions));
 
     json::Value confirmations = json::Value::array();
@@ -1923,6 +2107,23 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
         c.set("options", std::move(opts));
         c.set("default_if_unanswered", json::Value::string("force_budget"));
         confirmations.push(std::move(c));
+    }
+    for (size_t i = 0; i < j.bcs.size(); ++i) {
+        const auto& bc = j.bcs[i];
+        if (bc.exchange_file.empty() || bc.exchange_max_distance_m <= 1e-3) continue;
+        json::Value cx = json::Value::object();
+        cx.set("id", json::Value::string("confirm_exchange_distance_" + std::to_string(i)));
+        cx.set("severity", json::Value::string("advisory"));
+        cx.set("question", json::Value::string(
+            "Surface exchange BC '" + bc.set_name + "' allows up to " +
+            std::to_string(bc.exchange_max_distance_m) +
+            " m spatial mapping offset. Confirm interface alignment between fluid and solid meshes."));
+        json::Value opts = json::Value::array();
+        opts.push(json::Value::string("confirm alignment"));
+        opts.push(json::Value::string("tighten exchange_max_distance_m"));
+        cx.set("options", std::move(opts));
+        cx.set("default_if_unanswered", json::Value::string("proceed with IDW mapping"));
+        confirmations.push(std::move(cx));
     }
     out.set("confirmations_needed", std::move(confirmations));
 

@@ -18,6 +18,7 @@ inline constexpr const char* CONTRACT = "crucible-job-v1";
 inline constexpr const char* JOB_SCHEMA = "schema/job-v1.schema.json";
 inline constexpr const char* RESULT_SCHEMA = "schema/result-v1.schema.json";
 inline constexpr const char* CONVERGENCE_SCHEMA = "schema/convergence-v1.schema.json";
+inline constexpr const char* EXCHANGE_SCHEMA = "schema/fsi-cht-exchange-v1.schema.json";
 
 struct AnalysisCapability {
     std::string id;
@@ -430,6 +431,7 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
     schemas.push(json::Value::string(JOB_SCHEMA));
     schemas.push(json::Value::string(RESULT_SCHEMA));
     schemas.push(json::Value::string(CONVERGENCE_SCHEMA));
+    if (!compact) schemas.push(json::Value::string(EXCHANGE_SCHEMA));
     out.set("schemas", std::move(schemas));
     out.set("output_contract", json::Value::string(
         "runs/<name>/result.json plus field files, plots and report; atomic directory publish; "

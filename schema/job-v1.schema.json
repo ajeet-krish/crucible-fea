@@ -482,6 +482,22 @@
         "T_inf": {
           "type": "number",
           "description": "Ambient temperature K. Required for convection; 0 K must be stated explicitly."
+        },
+        "exchange_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to an fsi-cht-exchange-v1 bundle directory or manifest.json (relative to job file or absolute)."
+        },
+        "exchange_scale": {
+          "type": "number",
+          "default": 1.0,
+          "description": "Optional multiplier applied to imported exchange field values."
+        },
+        "exchange_max_distance_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.05,
+          "description": "Maximum allowed nearest-neighbor spatial mapping distance (m) from exchange points to target surface."
         }
       },
       "allOf": [
@@ -495,8 +511,11 @@
           },
           "then": {
             "required": [
-              "set",
-              "value"
+              "set"
+            ],
+            "anyOf": [
+              { "required": ["value"] },
+              { "required": ["exchange_file"] }
             ]
           }
         },
@@ -510,8 +529,12 @@
           },
           "then": {
             "required": [
-              "set",
-              "value"
+              "set"
+            ],
+            "anyOf": [
+              { "required": ["value"] },
+              { "required": ["components"] },
+              { "required": ["exchange_file"] }
             ]
           }
         },
@@ -525,8 +548,11 @@
           },
           "then": {
             "required": [
-              "set",
-              "value"
+              "set"
+            ],
+            "anyOf": [
+              { "required": ["value"] },
+              { "required": ["exchange_file"] }
             ]
           }
         },
@@ -540,9 +566,11 @@
           },
           "then": {
             "required": [
-              "set",
-              "h",
-              "T_inf"
+              "set"
+            ],
+            "anyOf": [
+              { "required": ["h", "T_inf"] },
+              { "required": ["exchange_file"] }
             ]
           }
         },

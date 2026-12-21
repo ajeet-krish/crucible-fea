@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "contract": "fsi-cht-exchange-v1",
+  "units": "SI",
+  "source_solver": "vortex-cfd",
+  "source_run_id": "example-lug-aero-001",
+  "surface_name": "pin_bore",
+  "dimension": 3,
+  "points": [
+    [0.060, 0.012, 0.000],
+    [0.072, 0.000, 0.008],
+    [0.060, -0.012, 0.016],
+    [0.048, 0.000, 0.008],
+    [0.060, 0.012, 0.016],
+    [0.060, -0.012, 0.000]
+  ],
+  "fields": {
+    "pressure_pa": [150000.0, 220000.0, 180000.0, 120000.0, 155000.0, 175000.0],
+    "traction_pa": [
+      [0.0, -45000.0, 0.0],
+      [15000.0, -60000.0, 0.0],
+      [0.0, -50000.0, 0.0],
+      [-12000.0, -40000.0, 0.0],
+      [0.0, -45000.0, 0.0],
+      [0.0, -50000.0, 0.0]
+    ]
+  },
+  "metadata": {
+    "analysis": "rans",
+    "note": "Synthetic aerodynamic pin_bore load bundle matching lug_bracket.msh"
+  }
+}

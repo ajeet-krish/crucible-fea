@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "lug_cht_thermoelastic",
+  "mesh": "../meshes/lug_bracket.msh",
+  "units": "SI",
+  "analysis": "thermoelastic",
+  "material": {
+    "E": 71700000000.0,
+    "nu": 0.33,
+    "rho": 2810.0,
+    "k": 130.0,
+    "alpha": 2.3e-5,
+    "thickness": 0.016
+  },
+  "t_ref": 293.15,
+  "solver": "auto",
+  "boundary_conditions": [
+    {
+      "type": "constraint",
+      "set": "fixed_base"
+    },
+    {
+      "type": "temperature",
+      "set": "fixed_base",
+      "value": 300.0
+    },
+    {
+      "type": "convection",
+      "set": "pin_bore",
+      "exchange_file": "cht_convection_bundle/manifest.json",
+      "exchange_max_distance_m": 0.03
+    }
+  ],
+  "resources": {
+    "profile": "balanced"
+  },
+  "vtk": false
+}

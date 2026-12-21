@@ -5484,13 +5484,14 @@ TEST(SchemaDriftTest, SchemaLoaderRegistryAndDocsStayAligned) {
 
     // Registry schema paths exist and the schema directory has no orphan files.
     for (const char* rel : {registry::JOB_SCHEMA, registry::RESULT_SCHEMA,
-                            registry::CONVERGENCE_SCHEMA}) {
+                            registry::CONVERGENCE_SCHEMA, registry::EXCHANGE_SCHEMA}) {
         EXPECT_TRUE(fs::exists(fs::path(src) / rel)) << rel;
     }
     std::set<std::string> expected_schema_files = {
         fs::path(registry::JOB_SCHEMA).filename().string(),
         fs::path(registry::RESULT_SCHEMA).filename().string(),
-        fs::path(registry::CONVERGENCE_SCHEMA).filename().string()};
+        fs::path(registry::CONVERGENCE_SCHEMA).filename().string(),
+        fs::path(registry::EXCHANGE_SCHEMA).filename().string()};
     std::set<std::string> actual_schema_files;
     for (const auto& entry : fs::directory_iterator(fs::path(src) / "schema")) {
         if (entry.is_regular_file()) actual_schema_files.insert(entry.path().filename().string());
@@ -5912,6 +5913,142 @@ TEST(ContactContractTest, Q4GapClosureCliRunVerifies) {
     EXPECT_GT(r.at("results").at("active_contact_pairs").as_int(), 0);
     EXPECT_LT(r.at("results").at("max_penetration_m").as_double(), 1e-4);
     fs::remove_all(dir);
+}
+
+TEST(SurfaceExchangeTest, LoadValidateMapAndPlanHashDrift) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "crucible_exchange_unit_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "bundle");
+
+    // 1. Valid bundle with linear scalar and vector fields
+    const fs::path manifest = dir / "bundle" / "manifest.json";
+    auto write_manifest = [&](double p0, const std::string& units = "SI",
+                              const std::string& contract = "fsi-cht-exchange-v1") {
+        std::ofstream f(manifest);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"contract\": \"" << contract << "\",\n"
+          << "  \"units\": \"" << units << "\",\n"
+          << "  \"source_solver\": \"vortex-cfd\",\n"
+          << "  \"source_run_id\": \"test-run-1\",\n"
+          << "  \"surface_name\": \"wall\",\n"
+          << "  \"dimension\": 3,\n"
+          << "  \"points\": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],\n"
+          << "  \"fields\": {\n"
+          << "    \"pressure_pa\": [" << p0 << ", 200.0, 100.0, 200.0],\n"
+          << "    \"traction_pa\": [[10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0]]\n"
+          << "  }\n"
+          << "}\n";
+    };
+    write_manifest(100.0);
+
+    // Load via directory path (resolves manifest.json)
+    auto b = surface_exchange::load_bundle((dir / "bundle").string());
+    EXPECT_EQ(b.source_solver, "vortex-cfd");
+    EXPECT_EQ(b.points.size(), 4u);
+    // Exact hit at point 1
+    auto s_hit = surface_exchange::sample_scalar(b, b.pressure_pa, {1.0, 0.0, 0.0});
+    EXPECT_NEAR(s_hit.value, 200.0, 1e-12);
+    EXPECT_LT(s_hit.min_dist, 1e-12);
+    // Constant vector field interpolated at midpoint
+    auto v_mid = surface_exchange::sample_vec3(b, b.traction_pa, {0.5, 0.5, 0.0});
+    EXPECT_NEAR(v_mid.value[0], 10.0, 1e-12);
+    EXPECT_NEAR(v_mid.value[1], 0.0, 1e-12);
+
+    // Reject bad units and bad contract
+    write_manifest(100.0, "mm-t-s", "fsi-cht-exchange-v1");
+    EXPECT_THROW(surface_exchange::load_bundle(manifest.string()), std::runtime_error);
+    write_manifest(100.0, "SI", "wrong-contract");
+    EXPECT_THROW(surface_exchange::load_bundle(manifest.string()), std::runtime_error);
+
+    // Restore valid bundle and verify plan_hash changes when exchange bundle changes
+    write_manifest(100.0);
+    const std::string src = CRUCIBLE_SOURCE_DIR;
+    const fs::path job_path = dir / "job.json";
+    {
+        std::ofstream jf(job_path);
+        jf << "{\n"
+           << "  \"schema_version\": 1,\n"
+           << "  \"name\": \"ex_plan_test\",\n"
+           << "  \"mesh\": \"" << (fs::path(src) / "examples/meshes/lug_bracket.msh").string() << "\",\n"
+           << "  \"units\": \"SI\",\n"
+           << "  \"analysis\": \"static\",\n"
+           << "  \"material\": {\"E\": 71.7e9, \"nu\": 0.33, \"rho\": 2810.0, \"thickness\": 0.016},\n"
+           << "  \"boundary_conditions\": [\n"
+           << "    {\"type\": \"constraint\", \"set\": \"fixed_base\"},\n"
+           << "    {\"type\": \"pressure\", \"set\": \"pin_bore\", \"exchange_file\": \"bundle\", \"exchange_max_distance_m\": 2.0}\n"
+           << "  ]\n"
+           << "}\n";
+    }
+    job::Job j1 = job::load_job(job_path.string());
+    Mesh m1 = job::load_mesh(j1);
+    job::validate_job(j1, m1);
+    std::string h1 = job::compute_plan_hash(j1, m1, job::plan_job(j1, m1));
+
+    // Modify pressure in exchange bundle -> plan_hash must change
+    write_manifest(150.0);
+    job::Job j2 = job::load_job(job_path.string());
+    std::string h2 = job::compute_plan_hash(j2, m1, job::plan_job(j2, m1));
+    EXPECT_NE(h1, h2);
+
+    // Tight max_distance_m must fail validation when points are far from pin_bore
+    {
+        std::ofstream jf(job_path);
+        jf << "{\n"
+           << "  \"schema_version\": 1,\n"
+           << "  \"name\": \"ex_dist_fail\",\n"
+           << "  \"mesh\": \"" << (fs::path(src) / "examples/meshes/lug_bracket.msh").string() << "\",\n"
+           << "  \"units\": \"SI\",\n"
+           << "  \"analysis\": \"static\",\n"
+           << "  \"material\": {\"E\": 71.7e9, \"nu\": 0.33, \"rho\": 2810.0, \"thickness\": 0.016},\n"
+           << "  \"boundary_conditions\": [\n"
+           << "    {\"type\": \"constraint\", \"set\": \"fixed_base\"},\n"
+           << "    {\"type\": \"pressure\", \"set\": \"pin_bore\", \"exchange_file\": \"bundle\", \"exchange_max_distance_m\": 0.001}\n"
+           << "  ]\n"
+           << "}\n";
+    }
+    job::Job j_bad = job::load_job(job_path.string());
+    EXPECT_THROW(job::validate_job(j_bad, m1), job::JobException);
+    fs::remove_all(dir);
+}
+
+TEST(OneWayFsiE2ETest, LugPressureAndTractionFromExchangeBundle) {
+    namespace fs = std::filesystem;
+    const std::string src = CRUCIBLE_SOURCE_DIR;
+    const fs::path job_path = fs::path(src) / "examples/fsi_cht/lug_fsi_job.json";
+    const fs::path out_dir = fs::temp_directory_path() / "crucible_lug_fsi_e2e";
+    fs::remove_all(out_dir);
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = out_dir;
+    auto [rc, out] = run_cli_job_capture(job_path.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_GT(r.at("results").at("max_displacement_m").as_double(), 0.0);
+    EXPECT_GT(r.at("results").at("max_von_mises_pa").as_double(), 0.0);
+    fs::remove_all(out_dir);
+}
+
+TEST(OneWayChtThermoelasticE2ETest, LugConvectionFromExchangeBundle) {
+    namespace fs = std::filesystem;
+    const std::string src = CRUCIBLE_SOURCE_DIR;
+    const fs::path job_path = fs::path(src) / "examples/fsi_cht/lug_cht_thermoelastic_job.json";
+    const fs::path out_dir = fs::temp_directory_path() / "crucible_lug_cht_e2e";
+    fs::remove_all(out_dir);
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = out_dir;
+    auto [rc, out] = run_cli_job_capture(job_path.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_GT(r.at("results").at("max_temperature_k").as_double(), 300.0);
+    EXPECT_GT(r.at("results").at("max_von_mises_pa").as_double(), 0.0);
+    fs::remove_all(out_dir);
 }
 
 // ==========================================================================

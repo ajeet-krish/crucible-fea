@@ -6,6 +6,13 @@ CLI contract versions are tracked separately in `crucible capabilities`.
 ## [Unreleased]
 
 ### Added
+- Neutral FSI/CHT surface exchange (`fsi-cht-exchange-v1`): `docs/fsi-cht-exchange-v1.md`,
+  `schema/fsi-cht-exchange-v1.schema.json`, `src/surface_exchange.hpp` IDW k-NN spatial
+  mapper, `exchange_file` / `exchange_scale` / `exchange_max_distance_m` BC support
+  for spatially varying `pressure`, `traction`, `temperature`, `heat_flux`,
+  `surface_flux`, and `convection` (with `plan_hash` invalidation on bundle changes),
+  `scripts/couple_fsi_cht.py`, and `examples/fsi_cht/` one-way FSI and CHT thermoelastic
+  benchmarks.
 - `sim-contract-v2` alignment: mandatory `--approve <plan_hash>` gate on `run`,
   idempotent reuse (`reused: true`), `assumptions` and `confirmations_needed` in
   `plan`, structured `error.next` recovery commands, `doctor`, `show`, `sweep`,

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "contract": "fsi-cht-exchange-v1",
+  "units": "SI",
+  "source_solver": "vortex-cfd",
+  "source_run_id": "example-lug-cht-001",
+  "surface_name": "pin_bore",
+  "dimension": 3,
+  "points": [
+    [0.060, 0.012, 0.000],
+    [0.072, 0.000, 0.008],
+    [0.060, -0.012, 0.016],
+    [0.048, 0.000, 0.008],
+    [0.060, 0.012, 0.016],
+    [0.060, -0.012, 0.000]
+  ],
+  "fields": {
+    "htc_w_m2k": [450.0, 620.0, 510.0, 380.0, 460.0, 500.0],
+    "t_ref_k": [480.0, 520.0, 495.0, 460.0, 485.0, 490.0]
+  },
+  "metadata": {
+    "analysis": "cht",
+    "note": "Synthetic CHT pin_bore convection bundle matching lug_bracket.msh"
+  }
+}

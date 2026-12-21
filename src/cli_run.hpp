@@ -450,6 +450,37 @@ inline int validate_command(const std::string& job_path, const CliOverrides& ov,
         json::Value warnings = json::Value::array();
         for (const auto& w : j.warnings) warnings.push(json::Value::string(w));
         out.set("warnings", std::move(warnings));
+        json::Value assumptions = json::Value::array();
+        json::Value confirmations = json::Value::array();
+        for (size_t i = 0; i < j.bcs.size(); ++i) {
+            const auto& bc = j.bcs[i];
+            if (bc.exchange_file.empty()) continue;
+            json::Value ax = json::Value::object();
+            ax.set("id", json::Value::string("surface_exchange_" + std::to_string(i)));
+            ax.set("field", json::Value::string(bc.field + ".exchange_file"));
+            ax.set("value", json::Value::string(bc.resolved_exchange_file));
+            ax.set("basis", json::Value::string(
+                "fsi-cht-exchange-v1 bundle (surface=" + bc.exchange_surface_name +
+                ", sha256=" + bc.exchange_hash.substr(0, 12) + ")"));
+            assumptions.push(std::move(ax));
+            if (bc.exchange_max_distance_m > 1e-3) {
+                json::Value cx = json::Value::object();
+                cx.set("id", json::Value::string("confirm_exchange_distance_" + std::to_string(i)));
+                cx.set("severity", json::Value::string("advisory"));
+                cx.set("question", json::Value::string(
+                    "Surface exchange BC '" + bc.set_name + "' allows up to " +
+                    std::to_string(bc.exchange_max_distance_m) +
+                    " m spatial mapping offset. Confirm interface alignment."));
+                json::Value opts = json::Value::array();
+                opts.push(json::Value::string("confirm alignment"));
+                opts.push(json::Value::string("tighten exchange_max_distance_m"));
+                cx.set("options", std::move(opts));
+                cx.set("default_if_unanswered", json::Value::string("proceed with IDW mapping"));
+                confirmations.push(std::move(cx));
+            }
+        }
+        if (!assumptions.arr_val.empty()) out.set("assumptions", std::move(assumptions));
+        if (!confirmations.arr_val.empty()) out.set("confirmations_needed", std::move(confirmations));
         print_json(out, pretty);
         return 0;
     } catch (const job::JobException& e) {

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "name": "lug_fsi",
+  "mesh": "../meshes/lug_bracket.msh",
+  "units": "SI",
+  "analysis": "static",
+  "material": {
+    "E": 71700000000.0,
+    "nu": 0.33,
+    "rho": 2810.0,
+    "thickness": 0.016
+  },
+  "solver": "auto",
+  "boundary_conditions": [
+    {
+      "type": "constraint",
+      "set": "fixed_base"
+    },
+    {
+      "type": "pressure",
+      "set": "pin_bore",
+      "exchange_file": "aero_pressure_bundle/manifest.json",
+      "exchange_max_distance_m": 0.03
+    },
+    {
+      "type": "traction",
+      "set": "pin_bore",
+      "exchange_file": "aero_pressure_bundle/manifest.json",
+      "exchange_max_distance_m": 0.03
+    }
+  ],
+  "resources": {
+    "profile": "balanced"
+  },
+  "vtk": false
+}

@@ -77,7 +77,10 @@ reads current or final status.
 Selectors use physical group names listed by `inspect`, explicit `nodes`, or
 `"all": true`. 3D T10 pressure and traction use triangular surface sets. 2D
 meshes use `force`; thermal uses `temperature`, `heat_flux` (2D),
-`surface_flux` and `convection` (3D, `T_inf` required). Report and result state `maturity`,
+`surface_flux` and `convection` (3D, `T_inf` required). Mechanical and thermal
+surface BCs also accept `exchange_file` (with optional `exchange_scale` and
+`exchange_max_distance_m`) pointing to an `fsi-cht-exchange-v1` bundle (see
+`docs/fsi-cht-exchange-v1.md` and `scripts/couple_fsi_cht.py`). Report and result state `maturity`,
 `vv_pack` and `fields_hash`; keep the run directory with `result.json` and
 `report.html` as the deliverable.
 

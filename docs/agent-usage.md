@@ -120,8 +120,15 @@ node indices), or `"all": true`.
 | `traction` | static | `value` as 3-entry vector Pa | 3D triangular surface set |
 | `temperature` | thermal | `value` K | Dirichlet temperature |
 | `heat_flux` | thermal 2D | `value` W per node | Nodal heat flux |
-| `surface_flux` | thermal 3D | `value` W/m2 | 3D surface set, positive into domain |
-| `convection` | thermal 3D | `h` W/m2K, `T_inf` K required | 3D surface set; `T_inf` must be stated, including explicit 0 K |
+| `surface_flux` | thermal 3D | `value` W/m2 (or `exchange_file`) | 3D surface set, positive into domain |
+| `convection` | thermal 3D | `h` W/m2K, `T_inf` K required (or `exchange_file`) | 3D surface set; `T_inf` must be stated, including explicit 0 K |
+
+Mechanical (`pressure`, `traction`) and thermal (`temperature`, `heat_flux`,
+`surface_flux`, `convection`) boundary conditions also support
+`exchange_file` (path to an `fsi-cht-exchange-v1` bundle directory or
+`manifest.json`), optional `exchange_scale` (default `1.0`), and
+`exchange_max_distance_m` (default `0.05` m). See
+`docs/fsi-cht-exchange-v1.md` and `scripts/couple_fsi_cht.py`.
 
 Modal jobs accept constraints only. 2D meshes support `force` only for loads.
 `volume_materials` maps Gmsh volume set names to material overrides (T10 only).

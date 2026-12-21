@@ -31,13 +31,15 @@ struct Thermal3DConfig {
 struct Thermal3DSurfaceFlux {
     std::vector<std::vector<int>> faces;
     double q_n = 0.0;  // W/m^2 (positive = heat into domain)
+    std::vector<double> face_q_n; // optional per-face q_n values parallel to faces
 };
 
 struct Thermal3DConvection {
     std::vector<std::vector<int>> faces;
     double h = 0.0;      // W/(m^2*K), used when face_h is empty
-    double T_inf = 300.0; // K
+    double T_inf = 300.0; // K, used when face_T_inf is empty
     std::vector<double> face_h; // optional per-face h values parallel to faces
+    std::vector<double> face_T_inf; // optional per-face T_inf values parallel to faces
 };
 
 struct Thermal3DRadiation {
@@ -142,7 +144,9 @@ inline Thermal3DResult solve_thermal_3d(
     std::vector<double> N_face;
 
     for (const auto& fbc : flux_bcs) {
-        for (const auto& face : fbc.faces) {
+        for (size_t fi = 0; fi < fbc.faces.size(); ++fi) {
+            const auto& face = fbc.faces[fi];
+            const double q_local = (fi < fbc.face_q_n.size()) ? fbc.face_q_n[fi] : fbc.q_n;
             const int nfn = static_cast<int>(face.size());
             for (int g = 0; g < loads_3d::TriGauss6::NGP; ++g) {
                 Node pos;
@@ -151,7 +155,7 @@ inline Thermal3DResult solve_thermal_3d(
                 loads_3d::eval_face_geometry(m, face, gu[g], gv[g], N_face, pos, n_hat, j_area);
                 double w_area = j_area * tri_w[g];
                 for (int i = 0; i < nfn; ++i) {
-                    f[face[i]] += fbc.q_n * N_face[i] * w_area;
+                    f[face[i]] += q_local * N_face[i] * w_area;
                 }
             }
         }
@@ -164,6 +168,7 @@ inline Thermal3DResult solve_thermal_3d(
             const auto& face = cbc.faces[fi];
             double h_local = (fi < cbc.face_h.size()) ? cbc.face_h[fi] : cbc.h;
             if (h_local == 0.0) continue;
+            double T_inf_local = (fi < cbc.face_T_inf.size()) ? cbc.face_T_inf[fi] : cbc.T_inf;
             const int nfn = static_cast<int>(face.size());
             for (int g = 0; g < loads_3d::TriGauss6::NGP; ++g) {
                 Node pos;
@@ -172,7 +177,7 @@ inline Thermal3DResult solve_thermal_3d(
                 loads_3d::eval_face_geometry(m, face, gu[g], gv[g], N_face, pos, n_hat, j_area);
                 double w_area = j_area * tri_w[g];
                 for (int i = 0; i < nfn; ++i) {
-                    f[face[i]] += h_local * cbc.T_inf * N_face[i] * w_area;
+                    f[face[i]] += h_local * T_inf_local * N_face[i] * w_area;
                     for (int j = 0; j < nfn; ++j) {
                         K_coo.add(face[i], face[j], h_local * N_face[i] * N_face[j] * w_area);
                     }
