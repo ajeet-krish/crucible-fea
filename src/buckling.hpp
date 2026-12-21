@@ -425,4 +425,69 @@ inline BucklingResult linear_buckling(
     return result;
 }
 
+inline double max_buckling_residual(
+    const Mesh& m,
+    const std::vector<double>& u_ref,
+    const BucklingResult& res,
+    IntegrationType integration = IntegrationType::FULL) {
+    if (res.load_factors.empty() || res.mode_shapes.empty()) return 1.0;
+    const int ndof = m.num_dofs();
+    auto K_csr = fea::assemble(m, integration).to_csr();
+    CSRMatrix Kg_csr = (m.num_tet10s() > 0)
+        ? assemble_geometric_stiffness_t10(m, u_ref)
+        : assemble_geometric_stiffness_q4(m, u_ref);
+
+    std::vector<bool> is_fixed(ndof, false);
+    for (const auto& bc : m.dirichlet) {
+        int dof = m.dof_index(bc.node, bc.dof);
+        if (dof >= 0 && dof < ndof) is_fixed[dof] = true;
+    }
+    std::vector<int> free_to_full;
+    std::vector<int> full_to_free(ndof, -1);
+    for (int i = 0; i < ndof; ++i) {
+        if (!is_fixed[i]) {
+            full_to_free[i] = static_cast<int>(free_to_full.size());
+            free_to_full.push_back(i);
+        }
+    }
+    const int nfree = static_cast<int>(free_to_full.size());
+    if (nfree == 0) return 1.0;
+
+    COOMatrix Kff_coo(nfree, nfree), Nff_coo(nfree, nfree);
+    for (int i = 0; i < nfree; ++i) {
+        int fi = free_to_full[i];
+        for (int k = K_csr.row_ptr[fi]; k < K_csr.row_ptr[fi + 1]; ++k) {
+            int j = full_to_free[K_csr.col_ind[k]];
+            if (j >= 0) Kff_coo.add(i, j, K_csr.values[k]);
+        }
+        for (int k = Kg_csr.row_ptr[fi]; k < Kg_csr.row_ptr[fi + 1]; ++k) {
+            int j = full_to_free[Kg_csr.col_ind[k]];
+            if (j >= 0) Nff_coo.add(i, j, -Kg_csr.values[k]);
+        }
+    }
+    CSRMatrix K_ff = Kff_coo.to_csr();
+    CSRMatrix N_ff = Nff_coo.to_csr();
+
+    double max_res = 0.0;
+    const size_t nmodes = std::min(res.load_factors.size(), res.mode_shapes.size());
+    for (size_t m_idx = 0; m_idx < nmodes; ++m_idx) {
+        double lam = res.load_factors[m_idx];
+        const auto& full_phi = res.mode_shapes[m_idx];
+        std::vector<double> phi(nfree, 0.0);
+        for (int i = 0; i < nfree; ++i) phi[i] = full_phi[free_to_full[i]];
+        auto Kphi = K_ff * phi;
+        auto Nphi = N_ff * phi;
+        double num2 = 0.0, k2 = 0.0, n2 = 0.0;
+        for (int i = 0; i < nfree; ++i) {
+            double r = Kphi[i] - lam * Nphi[i];
+            num2 += r * r;
+            k2 += Kphi[i] * Kphi[i];
+            n2 += (lam * Nphi[i]) * (lam * Nphi[i]);
+        }
+        double denom = std::max({std::sqrt(k2), std::sqrt(n2), 1e-300});
+        max_res = std::max(max_res, std::sqrt(num2) / denom);
+    }
+    return max_res;
+}
+
 }  // namespace buckling

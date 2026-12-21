@@ -42,7 +42,9 @@
       "enum": [
         "static",
         "modal",
-        "thermal"
+        "thermal",
+        "thermoelastic",
+        "buckling"
       ]
     },
     "material": {
@@ -126,6 +128,17 @@
       "type": "number",
       "default": 0.0,
       "description": "Volumetric heat generation W/m3."
+    },
+    "t_ref": {
+      "type": "number",
+      "default": 293.15,
+      "description": "Stress-free reference temperature (K) for thermoelastic analysis."
+    },
+    "buckling_modes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 5
     },
     "boundary_conditions": {
       "type": "array",

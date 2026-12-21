@@ -153,7 +153,8 @@ inline const std::vector<std::string>& allowed_job_keys() {
         "schema_version", "name", "description", "mesh", "units", "analysis",
         "material", "volume_materials", "plane", "integration", "bc", "solver",
         "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes",
-        "modal_shift_hz", "heat_source", "boundary_conditions", "resources", "output_dir", "overwrite",
+        "modal_shift_hz", "heat_source", "t_ref", "buckling_modes",
+        "boundary_conditions", "resources", "output_dir", "overwrite",
         "vtk", "experimental", "verification", "acceptance_criteria"};
     return v;
 }
@@ -313,6 +314,8 @@ struct Job {
     int modal_modes = 10;
     double modal_shift_hz = 0.0;
     double heat_source = 0.0;
+    double t_ref = 293.15;
+    int buckling_modes = 5;
     bool vtk = true;
     bool overwrite = false;
     bool experimental = false;
@@ -461,11 +464,11 @@ inline Job load_job(const std::string& job_path) {
              cap->not_supported_reason.empty() ? "use a callable analysis from capabilities" :
                                                   cap->not_supported_reason);
     }
-    if (j.non_si_units() && j.analysis == "thermal") {
+    if (j.non_si_units() && (j.analysis == "thermal" || j.analysis == "thermoelastic")) {
         fail(4, "validation_error", "job.units",
-             "unit system '" + units + "' is not supported for thermal analysis",
+             "unit system '" + units + "' is not supported for " + j.analysis + " analysis",
              "convert thermal geometry and properties to SI (m, kg, s, W, Pa, K) "
-             "and set \"units\": \"SI\"; mm-t-s supports static and modal only");
+             "and set \"units\": \"SI\"; mm-t-s supports static, modal and buckling only");
     }
 
     const json::Value* mat = root.find("material");
@@ -487,7 +490,7 @@ inline Job load_job(const std::string& job_path) {
         j.material.rho = j.original_material.rho * j.unit_density_scale;
         j.material.t = j.original_material.t * j.unit_length_scale;
     }
-    if (j.analysis == "static" || j.analysis == "modal") {
+    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling") {
         if (!mat->contains("E") || !mat->contains("nu")) {
             fail(3, "schema_error", "job.material",
                  "structural analyses require 'E' (Pa) and 'nu'",
@@ -509,6 +512,19 @@ inline Job load_job(const std::string& job_path) {
             fail(4, "validation_error", "job.material.k", "k must be positive (W/mK)");
         if (j.material.t <= 0.0)
             fail(4, "validation_error", "job.material.thickness", "thickness must be positive (m)");
+    } else if (j.analysis == "thermoelastic") {
+        if (!mat->contains("E") || !mat->contains("nu") || !mat->contains("k") || !mat->contains("alpha")) {
+            fail(3, "schema_error", "job.material",
+                 "thermoelastic analysis requires 'E', 'nu', 'k' (W/mK) and 'alpha' (1/K)");
+        }
+        if (j.material.E <= 0.0)
+            fail(4, "validation_error", "job.material.E", "E must be positive (Pa)");
+        if (!(j.material.nu > -1.0 && j.material.nu < 0.5))
+            fail(4, "validation_error", "job.material.nu", "nu must be between -1 and 0.5");
+        if (j.material.k <= 0.0)
+            fail(4, "validation_error", "job.material.k", "k must be positive (W/mK)");
+        if (j.material.alpha <= 0.0)
+            fail(4, "validation_error", "job.material.alpha", "alpha must be positive (1/K)");
     }
 
     const json::Value* vm = root.find("volume_materials");
@@ -606,6 +622,12 @@ inline Job load_job(const std::string& job_path) {
              "modal_shift_hz must be finite and non-negative",
              "omit it or use a shift below the lowest natural frequency; default 0 is safe");
     j.heat_source = opt_number(root, "heat_source", "job", 0.0);
+    j.t_ref = opt_number(root, "t_ref", "job", 293.15);
+    if (!std::isfinite(j.t_ref))
+        fail(3, "schema_error", "job.t_ref", "t_ref must be finite");
+    j.buckling_modes = static_cast<int>(opt_int(root, "buckling_modes", "job", 5));
+    if (j.buckling_modes <= 0 || j.buckling_modes > 100)
+        fail(3, "schema_error", "job.buckling_modes", "buckling_modes must be in 1..100");
 
     j.vtk = opt_bool(root, "vtk", "job", true);
     j.overwrite = opt_bool(root, "overwrite", "job", false);
@@ -1251,27 +1273,28 @@ inline void validate_job(const Job& j, const Mesh& m) {
                      element_summary(m),
                  "remesh with Q4/T4/T10 or use a static job");
         }
-    } else if (j.analysis == "thermal") {
+    } else if (j.analysis == "thermal" || j.analysis == "thermoelastic" || j.analysis == "buckling") {
         if (dim == 2) {
             const long long other = static_cast<long long>(m.num_quad8s()) + m.num_tris() +
                                     m.num_bars() + m.num_hexes() + m.num_tets() + m.num_tet10s();
             if (m.num_quads() == 0 || other != 0) {
                 fail(4, "validation_error", "job.analysis",
-                     "2D thermal analysis supports Q4 meshes only; found " + element_summary(m),
-                     "use a 2D quad mesh or a 3D T10 mesh");
+                     "2D " + j.analysis + " analysis supports Q4 meshes only; found " + element_summary(m),
+                     "use a 2D Q4 mesh or a 3D T10 mesh");
             }
         } else {
             const long long other = static_cast<long long>(m.num_quads()) + m.num_quad8s() +
                                     m.num_tris() + m.num_bars() + m.num_hexes() + m.num_tets();
             if (m.num_tet10s() == 0 || other != 0) {
                 fail(4, "validation_error", "job.analysis",
-                     "3D thermal analysis supports T10 meshes only; found " + element_summary(m),
+                     "3D " + j.analysis + " analysis supports T10 meshes only; found " + element_summary(m),
                      "use a T10 tetrahedral mesh");
             }
         }
     }
 
     int constraint_count = 0;
+    int load_count = 0;
     int dirichlet_or_robin_count = 0;
     for (const auto& bc : j.bcs) {
         const std::string& t = bc.type;
@@ -1284,16 +1307,22 @@ inline void validate_job(const Job& j, const Mesh& m) {
                  "boundary condition '" + t + "' is not valid for thermal analysis",
                  allowed_hint({"temperature", "heat_flux", "surface_flux", "convection"}));
         }
-        if (j.analysis != "thermal" && !structural_ok) {
+        if ((j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling") && !structural_ok) {
             fail(4, "validation_error", bc.field + ".type",
                  "boundary condition '" + t + "' is not valid for " + j.analysis + " analysis",
                  allowed_hint({"constraint", "force", "pressure", "traction"}));
+        }
+        if (j.analysis == "thermoelastic" && !structural_ok && !thermal_ok) {
+            fail(4, "validation_error", bc.field + ".type",
+                 "boundary condition '" + t + "' is not valid for thermoelastic analysis",
+                 allowed_hint({"constraint", "force", "pressure", "traction", "temperature", "heat_flux", "surface_flux", "convection"}));
         }
         if (j.analysis == "modal" && t != "constraint") {
             fail(4, "validation_error", bc.field + ".type",
                  "modal analysis supports constraint boundary conditions only",
                  "remove loads or run a static job");
         }
+        if (t == "force" || t == "pressure" || t == "traction") ++load_count;
 
         if (t == "pressure" || t == "traction" || t == "surface_flux" || t == "convection") {
             if (dim != 3) {
@@ -1391,6 +1420,10 @@ inline void validate_job(const Job& j, const Mesh& m) {
             allowed_metrics = {"max_displacement_m", "max_von_mises_pa"};
         } else if (j.analysis == "modal") {
             allowed_metrics = {"min_frequency_hz", "max_frequency_hz"};
+        } else if (j.analysis == "thermoelastic") {
+            allowed_metrics = {"min_temperature_k", "max_temperature_k", "max_displacement_m", "max_von_mises_pa"};
+        } else if (j.analysis == "buckling") {
+            allowed_metrics = {"critical_load_factor"};
         } else {
             allowed_metrics = {"min_temperature_k", "max_temperature_k"};
         }
@@ -1405,11 +1438,21 @@ inline void validate_job(const Job& j, const Mesh& m) {
         }
     }
 
-    if (j.analysis == "static" || j.analysis == "modal") {
+    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "thermoelastic" || j.analysis == "buckling") {
         if (constraint_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",
                  j.analysis + " analysis requires at least one constraint",
                  "add {\"type\":\"constraint\",\"set\":\"...\"} or explicit nodes");
+        }
+        if (j.analysis == "buckling" && load_count == 0) {
+            fail(4, "validation_error", "job.boundary_conditions",
+                 "buckling analysis requires at least one structural load (force, pressure, or traction)",
+                 "add a compressive load boundary condition");
+        }
+        if (j.analysis == "thermoelastic" && dirichlet_or_robin_count == 0) {
+            fail(4, "validation_error", "job.boundary_conditions",
+                 "thermoelastic analysis requires at least one temperature or convection boundary condition",
+                 "add a temperature or convection boundary condition");
         }
         std::vector<bool> constrained(static_cast<size_t>(m.num_dofs()), false);
         long long constrained_dofs = 0;
@@ -1472,7 +1515,7 @@ inline void apply_to_mesh(const Job& j, Mesh& m) {
             m.assign_volume_material(kv.first, kv.second);
         }
     }
-    if (j.analysis != "static" && j.analysis != "modal") return;
+    if (j.analysis == "thermal") return;
 
     for (const auto& bc : j.bcs) {
         if (bc.type == "constraint") {
@@ -1488,7 +1531,7 @@ inline void apply_to_mesh(const Job& j, Mesh& m) {
                 }
             }
         } else if (bc.type == "force") {
-            if (j.analysis != "static") continue;
+            if (j.analysis == "modal") continue;
             std::vector<int> ids = node_ids_for(j, m, bc);
             const int dim = m.effective_dim();
             for (int nid : ids) {

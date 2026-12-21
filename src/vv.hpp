@@ -5,6 +5,7 @@
 #include "fea.hpp"
 #include "dynamics.hpp"
 #include "thermal.hpp"
+#include "buckling.hpp"
 #include "mesh.hpp"
 #include "hash.hpp"
 #include <algorithm>
@@ -34,6 +35,14 @@ inline const std::vector<std::string>& modal_benchmark_ids() {
 }
 inline const std::vector<std::string>& thermal_benchmark_ids() {
     static const std::vector<std::string> v = {"thermal_q4_linear_gradient"};
+    return v;
+}
+inline const std::vector<std::string>& thermoelastic_benchmark_ids() {
+    static const std::vector<std::string> v = {"thermoelastic_q4_constrained_bar"};
+    return v;
+}
+inline const std::vector<std::string>& buckling_benchmark_ids() {
+    static const std::vector<std::string> v = {"buckling_q4_euler_column"};
     return v;
 }
 
@@ -89,6 +98,24 @@ inline json::Value pack_scope(const std::string& pack) {
             "SI units only"}));
         return s;
     }
+    if (pack == "vv-thermoelastic-v1") {
+        s.set("analysis", json::Value::string("thermoelastic"));
+        s.set("elements", string_array_json({"Q4 (2D)", "T10 (3D)"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force", "pressure", "traction", "temperature", "heat_flux", "surface_flux", "convection"}));
+        s.set("checks", string_array_json(registry::thermoelastic_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("limits", string_array_json({"one-way steady thermal to linear elastic", "SI units only"}));
+        return s;
+    }
+    if (pack == "vv-buckling-v1") {
+        s.set("analysis", json::Value::string("buckling"));
+        s.set("elements", string_array_json({"Q4 (2D)", "T10 (3D)"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force", "pressure", "traction"}));
+        s.set("checks", string_array_json(registry::buckling_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("limits", string_array_json({"linearized bifurcation buckling", "no geometric imperfections or post-buckling"}));
+        return s;
+    }
     return json::Value::null();
 }
 
@@ -99,6 +126,8 @@ inline json::Value packs_json() {
         {"vv-static-v2", "static", &static_benchmark_ids()},
         {"vv-modal-v3", "modal", &modal_benchmark_ids()},
         {"vv-thermal-v1", "thermal", &thermal_benchmark_ids()},
+        {"vv-thermoelastic-v1", "thermoelastic", &thermoelastic_benchmark_ids()},
+        {"vv-buckling-v1", "buckling", &buckling_benchmark_ids()},
     };
     for (const auto& p : packs) {
         json::Value o = json::Value::object();
@@ -114,6 +143,8 @@ inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pa
     if (pack == "vv-static-v2") return static_benchmark_ids();
     if (pack == "vv-modal-v3") return modal_benchmark_ids();
     if (pack == "vv-thermal-v1") return thermal_benchmark_ids();
+    if (pack == "vv-thermoelastic-v1") return thermoelastic_benchmark_ids();
+    if (pack == "vv-buckling-v1") return buckling_benchmark_ids();
     static const std::vector<std::string> empty;
     return empty;
 }
@@ -314,12 +345,83 @@ inline json::Value run_convergence_gci_synthetic() {
                        "max_gci_function_error", err, 0.0, 1e-4, "absolute");
 }
 
+inline json::Value run_thermoelastic_q4_constrained_bar() {
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 8, 2);
+    m.mat = Material::steel();
+    m.mat.t = 0.01;
+    m.plane = PlaneType::STRESS;
+    m.T_ref = 300.0;
+    const double dT = 100.0;
+    m.temperature.assign(static_cast<size_t>(m.num_nodes()), m.T_ref + dT);
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12 || std::abs(m.nodes[i].x - 1.0) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+        }
+        if (std::abs(m.nodes[i].y) < 1e-12) {
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    auto res = fea::solve(m, cfg);
+    const double expected_sxx = -m.mat.E * m.mat.alpha * dT;
+    double max_rel = 0.0;
+    for (const auto& s : res.stresses) {
+        max_rel = std::max(max_rel, std::abs(s.sigma_xx - expected_sxx) / std::abs(expected_sxx));
+    }
+    return case_result("thermoelastic_q4_constrained_bar", "thermoelastic", max_rel <= 1e-3,
+                       "relative_axial_thermal_stress_error", max_rel, 0.0, 1e-3, "relative");
+}
+
+inline json::Value run_buckling_q4_euler_column() {
+    const double L = 2.0, H = 0.1, t = 0.02;
+    auto m = mesh::generate_structured_quad(L, H, 20, 4);
+    m.mat = Material::steel();
+    m.mat.t = t;
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    const double P_ref = 1000.0;
+    std::vector<int> tip;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x - L) < 1e-12) tip.push_back(i);
+    }
+    for (int nid : tip) m.neumann.push_back({nid, 0, -P_ref / static_cast<double>(tip.size())});
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::CHOLESKY_DENSE;
+    cfg.integration = IntegrationType::SRI;
+    cfg.verbose = false;
+    cfg.threads = 1;
+    cfg.memory_budget_mb = 256;
+    cfg.wall_timeout_s = 60.0;
+    auto stat = fea::solve(m, cfg);
+    auto bres = buckling::linear_buckling(m, stat.displacement, 2, 100, 1e-7, IntegrationType::SRI);
+    const double pi = std::acos(-1.0);
+    const double I = t * H * H * H / 12.0;
+    const double pcr_exact = (pi * pi * m.mat.E * I) / (4.0 * L * L);
+    const double pcr_fem = bres.load_factors.empty() ? 0.0 : bres.load_factors[0] * P_ref;
+    const double rel_err = (pcr_exact > 0.0) ? std::abs(pcr_fem - pcr_exact) / pcr_exact : 1.0;
+    return case_result("buckling_q4_euler_column", "buckling",
+                       bres.converged && !bres.load_factors.empty() && rel_err <= 0.10,
+                       "relative_critical_load_error", rel_err, 0.0, 0.10, "relative_to_Euler");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
     if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
     if (id == "thermal_q4_linear_gradient") return run_thermal_q4_linear_gradient();
     if (id == "static_reaction_balance") return run_static_reaction_balance();
     if (id == "convergence_gci_synthetic") return run_convergence_gci_synthetic();
+    if (id == "thermoelastic_q4_constrained_bar") return run_thermoelastic_q4_constrained_bar();
+    if (id == "buckling_q4_euler_column") return run_buckling_q4_euler_column();
     json::Value o = json::Value::object();
     o.set("id", json::Value::string(id));
     o.set("passed", json::Value::boolean(false));
@@ -334,7 +436,9 @@ inline json::Value run_all_benchmarks() {
                            "modal_q4_slender_cantilever",
                            "thermal_q4_linear_gradient",
                            "static_reaction_balance",
-                           "convergence_gci_synthetic"}) {
+                           "convergence_gci_synthetic",
+                           "thermoelastic_q4_constrained_bar",
+                           "buckling_q4_euler_column"}) {
         json::Value c = run_benchmark(id);
         if (c.contains("passed") && c.at("passed").is_bool() && c.at("passed").as_bool()) ++passed;
         else ++failed;

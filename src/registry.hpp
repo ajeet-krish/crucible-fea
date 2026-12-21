@@ -81,6 +81,21 @@ inline const std::vector<std::string>& thermal_checks() {
     };
     return v;
 }
+inline const std::vector<std::string>& thermoelastic_checks() {
+    static const std::vector<std::string> v = {
+        "boundary_resolution", "mesh_validity", "finite_values",
+        "linear_residual", "equilibrium", "energy_balance",
+        "stress_sanity", "solver_convergence"
+    };
+    return v;
+}
+inline const std::vector<std::string>& buckling_checks() {
+    static const std::vector<std::string> v = {
+        "boundary_resolution", "mesh_validity", "finite_values",
+        "linear_residual", "mode_count", "subspace_convergence", "eigen_residual"
+    };
+    return v;
+}
 
 inline const std::vector<std::string>& static_plots() {
     static const std::vector<std::string> v = {
@@ -117,19 +132,25 @@ inline const std::vector<AnalysisCapability>& analyses() {
          "vv-thermal-v1", thermal_checks(), thermal_plots(),
          {"min_temperature_k", "max_temperature_k"},
          explanation_sections(), ""},
+        {"thermoelastic", "Sequential steady thermal-stress analysis (2D Q4 and 3D T10)", "stable", true, false,
+         "vv-thermoelastic-v1", thermoelastic_checks(),
+         {"mesh_view", "temperature_contour", "deformed_shape", "stress_von_mises", "boundary_loads"},
+         {"min_temperature_k", "max_temperature_k", "max_displacement_m", "max_von_mises_pa"},
+         explanation_sections(), ""},
+        {"buckling", "Linearized eigenvalue buckling (2D Q4 and 3D T10)", "stable", true, false,
+         "vv-buckling-v1", buckling_checks(),
+         {"mesh_view", "boundary_loads", "deformed_shape"},
+         {"critical_load_factor", "load_factors"},
+         explanation_sections(), ""},
         {"dynamics_transient", "Newmark-beta transient dynamics", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"nonlinear", "Geometric and material nonlinear analysis", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"contact", "Penalty contact analysis", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
-        {"buckling", "Linearized eigenvalue buckling", "planned", false, false, "",
-         {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"plasticity", "J2 elasto-plasticity", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"adaptive_refinement", "ZZ error estimation and adaptive h-refinement", "planned", false, false, "",
-         {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
-        {"thermoelastic", "Thermal stress coupling", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"progress_events", "Progress events and pollable status file", "planned", false, false, "",
          {}, {}, {}, {}, "planned P1 capability"},
@@ -315,9 +336,11 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
         aj.set("requires_opt_in", json::Value::boolean(a.requires_opt_in));
         aj.set("vv_pack", json::Value::string(a.vv_pack));
         aj.set("checks", string_array(a.checks));
-        aj.set("plots", string_array(a.plots));
+        if (!compact) {
+            aj.set("plots", string_array(a.plots));
+            aj.set("explanation_sections", string_array(a.explanation_sections));
+        }
         aj.set("metrics", string_array(a.metrics));
-        aj.set("explanation_sections", string_array(a.explanation_sections));
         if (!a.not_supported_reason.empty())
             aj.set("not_supported", json::Value::string(a.not_supported_reason));
         an.push(std::move(aj));

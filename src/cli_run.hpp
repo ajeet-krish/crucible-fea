@@ -858,6 +858,25 @@ inline std::string fields_hash_thermal(const std::vector<double>& T) {
     h.update_doubles(T);
     return "sha256:" + h.hex();
 }
+inline std::string fields_hash_thermoelastic(const std::vector<double>& T,
+                                             const fea::SolveResult& res) {
+    hashutil::Sha256 h;
+    h.update_doubles(T);
+    h.update_doubles(res.displacement);
+    for (const auto& s : res.stresses) {
+        for (double v : {s.sigma_xx, s.sigma_yy, s.sigma_zz, s.sigma_xy,
+                         s.sigma_yz, s.sigma_xz, s.von_mises}) {
+            h.update_double(v);
+        }
+    }
+    return "sha256:" + h.hex();
+}
+inline std::string fields_hash_buckling(const buckling::BucklingResult& bres) {
+    hashutil::Sha256 h;
+    h.update_doubles(bres.load_factors);
+    for (const auto& ms : bres.mode_shapes) h.update_doubles(ms);
+    return "sha256:" + h.hex();
+}
 
 inline int run_job_command(const std::string& job_path, const CliOverrides& ov, bool pretty,
                            bool summary = false, const std::string& exe_path = "crucible",
@@ -947,7 +966,8 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
         job::validate_job(j, m);
         job::apply_to_mesh(j, m);
         job::ThermalBCs thermal_bcs;
-        if (j.analysis == "thermal") thermal_bcs = job::resolve_thermal_bcs(j, m);
+        if (j.analysis == "thermal" || j.analysis == "thermoelastic")
+            thermal_bcs = job::resolve_thermal_bcs(j, m);
 
         const registry::AnalysisCapability* cap = registry::find_analysis(j.analysis);
         if (!cap || !cap->callable) {
@@ -1439,6 +1459,161 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                             absorb_plots(plots::generate_thermal(temp_dir.string(), j.name, j, m,
                                                                  res.temperature, {}, {}, {}));
                         }
+                    }
+                } else if (j.analysis == "thermoelastic") {
+                    std::vector<double> T_field;
+                    double t_res_rel = 1.0;
+                    bool t_ok = false;
+                    if (m.effective_dim() == 2) {
+                        std::vector<double> heat_gen(static_cast<size_t>(m.num_quads()), j.heat_source);
+                        const bool use_cg = (plan.solver == LinearSolverType::CG);
+                        auto tres = thermal::solve_thermal(
+                            m.nodes, m.quad_elements, m.mat, m.mat.t,
+                            thermal_bcs.dirichlet, thermal_bcs.neumann_2d, {},
+                            heat_gen, use_cg, j.cg_tol, j.cg_max_iter, plan.solver);
+                        if (!tres.success) {
+                            job::fail(6, "solver_error", "solver",
+                                      "thermoelastic thermal solve failed: " + tres.error_message,
+                                      "check temperature constraints and material k");
+                        }
+                        t_ok = !use_cg || tres.cg_converged;
+                        std::vector<bool> t_con(static_cast<size_t>(m.num_nodes()), false);
+                        for (const auto& d : thermal_bcs.dirichlet)
+                            if (d.node >= 0 && d.node < m.num_nodes()) t_con[static_cast<size_t>(d.node)] = true;
+                        auto lm = verify::linear_metrics(tres.K_thermal, tres.f_thermal, tres.temperature, t_con);
+                        t_res_rel = lm.residual_relative;
+                        T_field = std::move(tres.temperature);
+                    } else {
+                        thermal_3d::Thermal3DConfig tcfg;
+                        tcfg.solver = plan.solver;
+                        tcfg.cg_max_iter = j.cg_max_iter;
+                        tcfg.cg_tol = j.cg_tol;
+                        tcfg.verbose = false;
+                        auto tres = thermal_3d::solve_thermal_3d(
+                            m, thermal_bcs.dirichlet, thermal_bcs.flux_3d,
+                            thermal_bcs.convection_3d, j.heat_source, tcfg);
+                        const bool use_cg = (plan.solver == LinearSolverType::CG);
+                        if (!tres.success && !use_cg) {
+                            job::fail(6, "solver_error", "solver", "thermoelastic 3D thermal solve failed",
+                                      "check temperature constraints and material k");
+                        }
+                        t_ok = !use_cg || tres.success;
+                        t_res_rel = tres.residual_relative;
+                        T_field = std::move(tres.temperature);
+                    }
+                    m.temperature = T_field;
+                    m.T_ref = j.t_ref;
+                    fea::SolverConfig cfg = job::solver_config_for(j);
+                    cfg.verbose = false;
+                    cfg.solver = plan.solver;
+                    cfg.prec = plan.prec;
+                    cfg.cancel_token = cancel_token;
+                    auto sres = fea::solve(m, cfg);
+                    const bool is_cg = (sres.solver_used == LinearSolverType::CG);
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string(resources::solver_name(sres.solver_used)));
+                    solver_obj.set("backend", json::Value::string(sres.backend_used));
+                    solver_obj.set("preconditioner", json::Value::string(
+                        preconditioners::preconditioner_name(sres.prec_used)));
+                    solver_obj.set("iterations", json::Value::number(sres.cg_iterations));
+                    solver_obj.set("converged", json::Value::boolean((is_cg ? sres.cg_converged : true) && t_ok));
+                    solver_obj.set("solve_time_ms", json::Value::number(sres.solve_time_ms));
+
+                    double tmin = T_field.empty() ? 0.0 : T_field[0];
+                    double tmax = tmin;
+                    for (double t : T_field) { tmin = std::min(tmin, t); tmax = std::max(tmax, t); }
+                    double max_disp = 0.0;
+                    const int dim = m.effective_dim();
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double s = 0.0;
+                        for (int d = 0; d < dim; ++d) {
+                            double v = sres.displacement[static_cast<size_t>(m.dof_index(i, d))];
+                            s += v * v;
+                        }
+                        max_disp = std::max(max_disp, std::sqrt(s));
+                    }
+                    double max_vm = 0.0;
+                    for (const auto& st : sres.stresses) max_vm = std::max(max_vm, st.von_mises);
+                    results.set("min_temperature_k", json::Value::number(tmin));
+                    results.set("max_temperature_k", json::Value::number(tmax));
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(max_vm));
+                    results.set("element_stress_count", json::Value::number(static_cast<double>(sres.stresses.size())));
+
+                    bundle = verify::verify_thermoelastic(j, m, T_field, t_res_rel, t_ok,
+                                                          sres, sres.solver_used, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_thermoelastic(T_field, sres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_temperature_json((temp_dir / "temperature.json").string(), m.nodes, T_field);
+                        add_output("temperature.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, sres.displacement);
+                        add_output("displacement.json");
+                        postprocess::write_stress_json((temp_dir / "stress.json").string(), m, sres.stresses);
+                        add_output("stress.json");
+                        if (j.vtk) {
+                            vtk_export::write_vtu((temp_dir / "result.vtu").string(), m, sres.displacement, sres.stresses, T_field);
+                            add_output("result.vtu");
+                        }
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            sres.displacement, sres.stresses));
+                    }
+                } else if (j.analysis == "buckling") {
+                    fea::SolverConfig cfg = job::solver_config_for(j);
+                    cfg.verbose = false;
+                    cfg.solver = plan.solver;
+                    cfg.prec = plan.prec;
+                    cfg.cancel_token = cancel_token;
+                    auto sres = fea::solve(m, cfg);
+                    std::vector<bool> s_con(static_cast<size_t>(m.num_dofs()), false);
+                    for (const auto& bc : m.dirichlet) {
+                        int dof = m.dof_index(bc.node, bc.dof);
+                        if (dof >= 0 && dof < m.num_dofs()) s_con[static_cast<size_t>(dof)] = true;
+                    }
+                    auto lm = verify::linear_metrics(sres.K_csr, sres.f, sres.displacement, s_con);
+                    const double s_res = lm.residual_relative;
+                    auto bres = buckling::linear_buckling(m, sres.displacement, j.buckling_modes, 100, 1e-7, cfg.integration);
+                    const double b_res = buckling::max_buckling_residual(m, sres.displacement, bres, cfg.integration);
+
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string(resources::solver_name(sres.solver_used)));
+                    solver_obj.set("iterations", json::Value::number(bres.iterations));
+                    solver_obj.set("converged", json::Value::boolean(bres.converged));
+                    solver_obj.set("solve_time_ms", json::Value::number(sres.solve_time_ms));
+
+                    json::Value lfs = json::Value::array();
+                    for (double lf : bres.load_factors) lfs.push(json::Value::number(lf));
+                    results.set("load_factors", std::move(lfs));
+                    if (!bres.load_factors.empty()) {
+                        results.set("critical_load_factor", json::Value::number(bres.load_factors[0]));
+                    }
+
+                    bundle = verify::verify_buckling(j, m, bres.load_factors, bres.mode_shapes,
+                                                     j.buckling_modes, bres.iterations, bres.converged,
+                                                     b_res, s_res, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_buckling(bres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        json::Value bjson = json::Value::object();
+                        bjson.set("iterations", json::Value::number(bres.iterations));
+                        bjson.set("converged", json::Value::boolean(bres.converged));
+                        bjson.set("max_buckling_residual", json::Value::number(b_res));
+                        json::Value arr = json::Value::array();
+                        for (double lf : bres.load_factors) arr.push(json::Value::number(lf));
+                        bjson.set("load_factors", std::move(arr));
+                        std::ofstream bf(temp_dir / "buckling.json");
+                        bf << bjson.dump(true) << "\n";
+                        add_output("buckling.json");
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            sres.displacement, sres.stresses));
                     }
                 }
             } catch (const runtime::Interrupted& e) {

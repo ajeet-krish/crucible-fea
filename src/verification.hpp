@@ -882,4 +882,110 @@ inline Bundle verify_thermal(const job::Job& j, const Mesh& m,
     return b;
 }
 
+inline Bundle verify_thermoelastic(const job::Job& j, const Mesh& m,
+                                   const std::vector<double>& temperature,
+                                   double thermal_residual, bool thermal_ok,
+                                   const fea::SolveResult& res,
+                                   LinearSolverType solver_used,
+                                   const ThresholdRequest& tr) {
+    Bundle b = verify_static(j, m, res, solver_used, tr);
+    b.analysis = "thermoelastic";
+    b.vv_pack = "vv-thermoelastic-v1";
+    b.checks.erase(
+        std::remove_if(b.checks.begin(), b.checks.end(),
+                       [](const Check& c) { return c.id == "reaction_balance"; }),
+        b.checks.end());
+    b.caveats.erase(
+        std::remove_if(b.caveats.begin(), b.caveats.end(),
+                       [](const Caveat& c) { return c.id == "no_load"; }),
+        b.caveats.end());
+    bool t_fin = true;
+    for (double t : temperature) {
+        if (!std::isfinite(t)) { t_fin = false; break; }
+    }
+    if (!t_fin || !thermal_ok || !std::isfinite(thermal_residual) || thermal_residual > RESIDUAL_TOL_CG) {
+        for (auto& c : b.checks) {
+            if (c.id == "finite_values" && !t_fin) c.status = "fail";
+            if (c.id == "linear_residual" && (!thermal_ok || thermal_residual > RESIDUAL_TOL_CG)) {
+                c.status = "fail";
+                c.value = thermal_residual;
+            }
+        }
+    }
+    b.finalize();
+    return b;
+}
+
+inline Bundle verify_buckling(const job::Job& j, const Mesh& m,
+                              const std::vector<double>& load_factors,
+                              const std::vector<std::vector<double>>& mode_shapes,
+                              int requested_modes, int iterations,
+                              bool converged, double max_buckling_res,
+                              double static_residual, const ThresholdRequest& tr) {
+    Bundle b;
+    b.analysis = "buckling";
+    b.vv_pack = "vv-buckling-v1";
+    const double eigen_tol = requested_or_default(tr.has_residual, tr.residual, EIGEN_RESIDUAL_TOL,
+                                                   "job.verification.residual_tolerance");
+    bool finite_ok = std::isfinite(static_residual);
+    long long nonfinite = finite_ok ? 0 : 1;
+    for (double lf : load_factors) if (!std::isfinite(lf)) ++nonfinite;
+    for (const auto& ms : mode_shapes)
+        for (double v : ms) if (!std::isfinite(v)) ++nonfinite;
+    if (nonfinite > 0) finite_ok = false;
+    add_common_checks(b, j, m, finite_ok, nonfinite);
+
+    Check lr = make_check(
+        "linear_residual",
+        "Reference static pre-stress solve satisfies linear equilibrium",
+        "relative_residual = ||K u_ref - f||_2 / ||f||_2 for the reference load state",
+        "static_relative_residual", static_residual, RESIDUAL_TOL_DIRECT, "<=", "1",
+        "Reference pre-stress state is inaccurate; buckling factors are unreliable",
+        "Check constraints, loads, and mesh quality, then rerun");
+    if (!std::isfinite(static_residual) || static_residual > RESIDUAL_TOL_DIRECT) lr.status = "fail";
+    b.checks.push_back(lr);
+
+    const int found = static_cast<int>(load_factors.size());
+    Check mc = make_check(
+        "mode_count",
+        "At least one positive critical buckling load factor was found",
+        "load_factors_found counts positive buckling eigenvalues",
+        "modes_found", static_cast<double>(found), 1.0, ">=", "modes",
+        "No positive critical buckling mode was extracted",
+        "Verify compressive loading direction and constraints, then rerun");
+    if (found < 1 || found > requested_modes) mc.status = "fail";
+    b.checks.push_back(mc);
+
+    Check sc = make_check(
+        "subspace_convergence",
+        "Buckling subspace iteration converged within its iteration limit",
+        "subspace_converged is true when critical load factors stabilize within max_iter",
+        "subspace_iterations", static_cast<double>(iterations), 120.0, "<=", "iterations",
+        "Buckling eigensolver did not converge",
+        "Refine mesh or reduce buckling_modes, then rerun");
+    if (!converged) sc.status = "fail";
+    b.checks.push_back(sc);
+
+    Check er = make_check(
+        "eigen_residual",
+        "Buckling modes satisfy K phi = lambda (-K_sigma) phi",
+        "max_buckling_residual = max ||K phi - lambda N phi||_2 / max(||K phi||_2, |lambda| ||N phi||_2)",
+        "max_eigen_residual", max_buckling_res, eigen_tol, "<=", "1",
+        "Buckling mode shapes do not satisfy the generalized eigenproblem",
+        "Increase iterations or refine the mesh, then rerun");
+    if (!std::isfinite(max_buckling_res) || max_buckling_res > eigen_tol) er.status = "fail";
+    b.checks.push_back(er);
+
+    b.not_checked = {
+        "geometric imperfections, post-buckling collapse, or material plasticity",
+        "mesh convergence of critical load factors unless a separate study is run"
+    };
+    b.prohibited_conclusions = {
+        "Do not equate linear bifurcation load factor with real knockdown-corrected collapse load.",
+        "Do not present results as verified when the verdict is failed."
+    };
+    b.finalize();
+    return b;
+}
+
 }  // namespace verify

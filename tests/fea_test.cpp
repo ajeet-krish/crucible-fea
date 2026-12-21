@@ -4535,7 +4535,7 @@ TEST(CliContractTest, CapabilitiesIsCompactByDefaultWithSections) {
     EXPECT_TRUE(full.contains("tool_schemas"));
     EXPECT_TRUE(compact.contains("planned_analysis_ids"));
     EXPECT_FALSE(compact.at("planned_analysis_ids").items().empty());
-    EXPECT_EQ(compact.at("analyses").items().size(), 3u);
+    EXPECT_EQ(compact.at("analyses").items().size(), 5u);
     EXPECT_EQ(full.at("analyses").items().size(), registry::analyses().size());
     for (const auto& a : compact.at("analyses").items()) {
         EXPECT_TRUE(a.at("callable").as_bool());
@@ -4757,12 +4757,14 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_TRUE(packs.contains("vv-static-v2"));
     EXPECT_TRUE(packs.contains("vv-modal-v3"));
     EXPECT_TRUE(packs.contains("vv-thermal-v1"));
+    EXPECT_TRUE(packs.contains("vv-thermoelastic-v1"));
+    EXPECT_TRUE(packs.contains("vv-buckling-v1"));
     EXPECT_TRUE(packs.at("vv-static-v2").at("scope").contains("elements"));
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 5);
-    EXPECT_EQ(res.at("passed").as_int(), 5);
+    EXPECT_EQ(res.at("total").as_int(), 7);
+    EXPECT_EQ(res.at("passed").as_int(), 7);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -5691,6 +5693,121 @@ TEST(SimContractV2Test, DoctorAndHelpJson) {
         EXPECT_EQ(h.at("command").as_string(), "plan");
         EXPECT_TRUE(h.contains("flags"));
     }
+}
+
+TEST(ThermoelasticContractTest, ConstrainedBarCliRunVerifies) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "crucible_thermoelastic_contract";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    auto m = mesh::generate_structured_quad(1.0, 0.2, 8, 2);
+    postprocess::write_mesh_json((dir / "mesh.json").string(), m);
+
+    std::vector<int> x_ends, y_bot;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12 || std::abs(m.nodes[i].x - 1.0) < 1e-12) x_ends.push_back(i);
+        if (std::abs(m.nodes[i].y) < 1e-12) y_bot.push_back(i);
+    }
+    auto arr_str = [](const std::vector<int>& ids) {
+        std::string s = "[";
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) s += ",";
+            s += std::to_string(ids[i]);
+        }
+        return s + "]";
+    };
+
+    const fs::path jp = dir / "job.json";
+    {
+        std::ofstream f(jp);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"name\": \"thermo_bar\",\n"
+          << "  \"mesh\": \"mesh.json\",\n"
+          << "  \"units\": \"SI\",\n"
+          << "  \"analysis\": \"thermoelastic\",\n"
+          << "  \"t_ref\": 300.0,\n"
+          << "  \"material\": {\"E\": 200e9, \"nu\": 0.3, \"rho\": 7800.0, \"thickness\": 0.01, \"k\": 45.0, \"alpha\": 12e-6},\n"
+          << "  \"boundary_conditions\": [\n"
+          << "    {\"type\": \"temperature\", \"nodes\": " << arr_str(x_ends) << ", \"value\": 400.0},\n"
+          << "    {\"type\": \"constraint\", \"nodes\": " << arr_str(x_ends) << ", \"dofs\": [0]},\n"
+          << "    {\"type\": \"constraint\", \"nodes\": " << arr_str(y_bot) << ", \"dofs\": [1]}\n"
+          << "  ]\n"
+          << "}\n";
+    }
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = dir / "out";
+    auto [rc, out] = run_cli_job_capture(jp.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_EQ(r.at("vv_pack").as_string(), "vv-thermoelastic-v1");
+    EXPECT_NEAR(r.at("results").at("max_temperature_k").as_double(), 400.0, 1e-3);
+    EXPECT_NEAR(r.at("results").at("max_von_mises_pa").as_double(), 240.0e6, 2.0e6);
+    fs::remove_all(dir);
+}
+
+TEST(BucklingContractTest, EulerColumnCliRunVerifies) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "crucible_buckling_contract";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    const double L = 2.0, H = 0.1, t = 0.02;
+    auto m = mesh::generate_structured_quad(L, H, 20, 4);
+    postprocess::write_mesh_json((dir / "mesh.json").string(), m);
+
+    std::vector<int> fixed_nodes, tip_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed_nodes.push_back(i);
+        if (std::abs(m.nodes[i].x - L) < 1e-12) tip_nodes.push_back(i);
+    }
+    auto arr_str = [](const std::vector<int>& ids) {
+        std::string s = "[";
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) s += ",";
+            s += std::to_string(ids[i]);
+        }
+        return s + "]";
+    };
+
+    const fs::path jp = dir / "job.json";
+    {
+        std::ofstream f(jp);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"name\": \"euler_col\",\n"
+          << "  \"mesh\": \"mesh.json\",\n"
+          << "  \"units\": \"SI\",\n"
+          << "  \"analysis\": \"buckling\",\n"
+          << "  \"integration\": \"sri\",\n"
+          << "  \"buckling_modes\": 2,\n"
+          << "  \"material\": {\"E\": 200e9, \"nu\": 0.3, \"rho\": 7800.0, \"thickness\": " << t << "},\n"
+          << "  \"boundary_conditions\": [\n"
+          << "    {\"type\": \"constraint\", \"nodes\": " << arr_str(fixed_nodes) << "},\n"
+          << "    {\"type\": \"force\", \"nodes\": " << arr_str(tip_nodes) << ", \"components\": [-200.0, 0.0]}\n"
+          << "  ]\n"
+          << "}\n";
+    }
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = dir / "out";
+    auto [rc, out] = run_cli_job_capture(jp.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_EQ(r.at("vv_pack").as_string(), "vv-buckling-v1");
+    const double p_ref = 200.0 * static_cast<double>(tip_nodes.size());
+    const double pcr_fem = r.at("results").at("critical_load_factor").as_double() * p_ref;
+    const double pi = std::acos(-1.0);
+    const double I = t * H * H * H / 12.0;
+    const double pcr_exact = (pi * pi * 200e9 * I) / (4.0 * L * L);
+    EXPECT_NEAR(pcr_fem, pcr_exact, 0.10 * pcr_exact);
+    fs::remove_all(dir);
 }
 
 // ==========================================================================
