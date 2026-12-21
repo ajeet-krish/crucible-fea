@@ -46,7 +46,8 @@
         "thermoelastic",
         "buckling",
         "plasticity",
-        "contact"
+        "contact",
+        "nonlinear"
       ]
     },
     "material": {

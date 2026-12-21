@@ -111,6 +111,13 @@ inline const std::vector<std::string>& contact_checks() {
     };
     return v;
 }
+inline const std::vector<std::string>& nonlinear_checks() {
+    static const std::vector<std::string> v = {
+        "boundary_resolution", "mesh_validity", "finite_values",
+        "solver_convergence", "stress_sanity"
+    };
+    return v;
+}
 
 inline const std::vector<std::string>& static_plots() {
     static const std::vector<std::string> v = {
@@ -166,6 +173,11 @@ inline const std::vector<AnalysisCapability>& analyses() {
          "vv-contact-v1", contact_checks(),
          {"mesh_view", "deformed_shape", "stress_von_mises", "boundary_loads"},
          {"max_displacement_m", "max_von_mises_pa", "max_penetration_m", "active_contact_pairs"},
+         explanation_sections(), ""},
+        {"nonlinear", "2D Q4 Total Lagrangian geometrically nonlinear statics", "stable", true, false,
+         "vv-nonlinear-v1", nonlinear_checks(),
+         {"mesh_view", "deformed_shape", "stress_von_mises", "boundary_loads"},
+         {"max_displacement_m", "max_von_mises_pa", "newton_iterations"},
          explanation_sections(), ""},
         {"dynamics_transient", "Newmark-beta transient dynamics", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},

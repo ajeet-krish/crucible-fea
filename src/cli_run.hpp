@@ -1861,6 +1861,52 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
                                                             cres.displacement, cres.stresses));
                     }
+                } else if (j.analysis == "nonlinear") {
+                    auto f_ext = fea::build_rhs(m);
+                    nonlinear::NewtonRaphsonConfig ncfg;
+                    ncfg.load_steps = j.load_steps;
+                    ncfg.max_iterations = j.max_nr_iter;
+                    ncfg.relative_tolerance = j.nr_tol;
+                    ncfg.initial_load_fraction = 1.0 / static_cast<double>(std::max(1, j.load_steps));
+                    ncfg.verbose = false;
+                    auto nres = nonlinear::newton_raphson(m, f_ext, ncfg);
+                    auto stresses = postprocess::compute_all_stresses(m, nres.displacement);
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double ux = nres.displacement[static_cast<size_t>(m.dof_index(i, 0))];
+                        double uy = nres.displacement[static_cast<size_t>(m.dof_index(i, 1))];
+                        max_disp = std::max(max_disp, std::sqrt(ux * ux + uy * uy));
+                    }
+                    double max_vm = 0.0;
+                    for (const auto& s : stresses) max_vm = std::max(max_vm, s.von_mises);
+
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("total_lagrangian_nr"));
+                    solver_obj.set("iterations", json::Value::number(nres.iterations));
+                    solver_obj.set("converged", json::Value::boolean(nres.converged));
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(max_vm));
+                    results.set("newton_iterations", json::Value::number(nres.iterations));
+
+                    bundle = verify::verify_nonlinear(j, m, nres.displacement, stresses,
+                                                      nres.iterations, nres.converged,
+                                                      nres.final_residual_norm);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    hashutil::Sha256 nh;
+                    nh.update_doubles(nres.displacement);
+                    fields_hash = nh.hex();
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, nres.displacement);
+                        add_output("displacement.json");
+                        postprocess::write_stress_json((temp_dir / "stress.json").string(), m, stresses);
+                        add_output("stress.json");
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            nres.displacement, stresses));
+                    }
                 } else if (j.analysis == "buckling") {
                     fea::SolverConfig cfg = job::solver_config_for(j);
                     cfg.verbose = false;
@@ -2028,6 +2074,52 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         add_output("contact.json");
                         absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
                                                             cres.displacement, cres.stresses));
+                    }
+                } else if (j.analysis == "nonlinear") {
+                    auto f_ext = fea::build_rhs(m);
+                    nonlinear::NewtonRaphsonConfig ncfg;
+                    ncfg.load_steps = j.load_steps;
+                    ncfg.max_iterations = j.max_nr_iter;
+                    ncfg.relative_tolerance = j.nr_tol;
+                    ncfg.initial_load_fraction = 1.0 / static_cast<double>(std::max(1, j.load_steps));
+                    ncfg.verbose = false;
+                    auto nres = nonlinear::newton_raphson(m, f_ext, ncfg);
+                    auto stresses = postprocess::compute_all_stresses(m, nres.displacement);
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double ux = nres.displacement[static_cast<size_t>(m.dof_index(i, 0))];
+                        double uy = nres.displacement[static_cast<size_t>(m.dof_index(i, 1))];
+                        max_disp = std::max(max_disp, std::sqrt(ux * ux + uy * uy));
+                    }
+                    double max_vm = 0.0;
+                    for (const auto& s : stresses) max_vm = std::max(max_vm, s.von_mises);
+
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("total_lagrangian_nr"));
+                    solver_obj.set("iterations", json::Value::number(nres.iterations));
+                    solver_obj.set("converged", json::Value::boolean(nres.converged));
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(max_vm));
+                    results.set("newton_iterations", json::Value::number(nres.iterations));
+
+                    bundle = verify::verify_nonlinear(j, m, nres.displacement, stresses,
+                                                      nres.iterations, nres.converged,
+                                                      nres.final_residual_norm);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    hashutil::Sha256 nh;
+                    nh.update_doubles(nres.displacement);
+                    fields_hash = nh.hex();
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, nres.displacement);
+                        add_output("displacement.json");
+                        postprocess::write_stress_json((temp_dir / "stress.json").string(), m, stresses);
+                        add_output("stress.json");
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            nres.displacement, stresses));
                     }
                 }
             } catch (const runtime::Interrupted& e) {

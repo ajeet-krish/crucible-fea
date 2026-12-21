@@ -511,7 +511,7 @@ inline Job load_job(const std::string& job_path) {
         j.material.hardening_h = j.original_material.hardening_h * j.unit_stress_scale;
     }
     if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling" ||
-        j.analysis == "plasticity" || j.analysis == "contact") {
+        j.analysis == "plasticity" || j.analysis == "contact" || j.analysis == "nonlinear") {
         if (!mat->contains("E") || !mat->contains("nu")) {
             fail(3, "schema_error", "job.material",
                  "structural analyses require 'E' (Pa) and 'nu'",
@@ -1367,12 +1367,12 @@ inline void validate_job(const Job& j, const Mesh& m) {
                  "plasticity analysis supports 3D T10 meshes only; found " + element_summary(m),
                  "use a 3D T10 tetrahedral mesh");
         }
-    } else if (j.analysis == "contact") {
+    } else if (j.analysis == "contact" || j.analysis == "nonlinear") {
         const long long other = static_cast<long long>(m.num_quad8s()) + m.num_tris() +
                                 m.num_bars() + m.num_hexes() + m.num_tets() + m.num_tet10s();
         if (dim != 2 || m.num_quads() == 0 || other != 0) {
             fail(4, "validation_error", "job.analysis",
-                 "contact analysis supports 2D Q4 meshes only; found " + element_summary(m),
+                 j.analysis + " analysis supports 2D Q4 meshes only; found " + element_summary(m),
                  "use a 2D Q4 quad mesh");
         }
     }
@@ -1393,7 +1393,7 @@ inline void validate_job(const Job& j, const Mesh& m) {
                  allowed_hint({"temperature", "heat_flux", "surface_flux", "convection"}));
         }
         if ((j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling" ||
-             j.analysis == "plasticity") && !structural_ok) {
+             j.analysis == "plasticity" || j.analysis == "nonlinear") && !structural_ok) {
             fail(4, "validation_error", bc.field + ".type",
                  "boundary condition '" + t + "' is not valid for " + j.analysis + " analysis",
                  allowed_hint({"constraint", "force", "pressure", "traction"}));
@@ -1598,6 +1598,8 @@ inline void validate_job(const Job& j, const Mesh& m) {
             allowed_metrics = {"max_displacement_m", "max_von_mises_pa", "max_eq_plastic_strain"};
         } else if (j.analysis == "contact") {
             allowed_metrics = {"max_displacement_m", "max_von_mises_pa", "max_penetration_m"};
+        } else if (j.analysis == "nonlinear") {
+            allowed_metrics = {"max_displacement_m", "max_von_mises_pa"};
         } else {
             allowed_metrics = {"min_temperature_k", "max_temperature_k"};
         }
@@ -1613,13 +1615,15 @@ inline void validate_job(const Job& j, const Mesh& m) {
     }
 
     if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "thermoelastic" ||
-        j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact") {
+        j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact" ||
+        j.analysis == "nonlinear") {
         if (constraint_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",
                  j.analysis + " analysis requires at least one constraint",
                  "add {\"type\":\"constraint\",\"set\":\"...\"} or explicit nodes");
         }
-        if ((j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact") && load_count == 0) {
+        if ((j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact" ||
+             j.analysis == "nonlinear") && load_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",
                  j.analysis + " analysis requires at least one structural load",
                  "add a force, pressure, or traction boundary condition");

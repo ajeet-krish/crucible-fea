@@ -1056,6 +1056,49 @@ inline Bundle verify_plasticity(const job::Job& j, const Mesh& m,
     return b;
 }
 
+inline Bundle verify_nonlinear(const job::Job& j, const Mesh& m,
+                               const std::vector<double>& displacement,
+                               const std::vector<postprocess::ElementStress>& stresses,
+                               int iterations, bool converged,
+                               double final_residual_norm) {
+    Bundle b;
+    b.analysis = "nonlinear";
+    b.vv_pack = "vv-nonlinear-v1";
+    bool finite_ok = std::isfinite(final_residual_norm);
+    long long nonfinite = finite_ok ? 0 : 1;
+    for (double v : displacement) if (!std::isfinite(v)) ++nonfinite;
+    for (const auto& s : stresses) {
+        if (!std::isfinite(s.von_mises)) ++nonfinite;
+    }
+    if (nonfinite > 0) finite_ok = false;
+    add_common_checks(b, j, m, finite_ok, nonfinite);
+
+    Check sc = make_check(
+        "solver_convergence",
+        "Total Lagrangian Newton-Raphson solver converged",
+        "converged is true when all load steps satisfy equilibrium tolerance",
+        "newton_iterations", static_cast<double>(iterations),
+        static_cast<double>(j.load_steps * j.max_nr_iter), "<=", "iterations",
+        "Newton-Raphson failed to converge within max_nr_iter",
+        "Increase load_steps or max_nr_iter, then rerun");
+    if (!converged) sc.status = "fail";
+    b.checks.push_back(sc);
+
+    double max_vm = 0.0;
+    for (const auto& s : stresses) max_vm = std::max(max_vm, s.von_mises);
+    const double E = std::max(m.mat.E, 1.0);
+    Check st = make_check(
+        "stress_sanity",
+        "Nonlinear von Mises stress is finite and bounded by 10*E",
+        "Extreme stress above 10*E indicates mesh distortion or bad load",
+        "max_von_mises_pa", max_vm, 10.0 * E, "<=", "Pa",
+        "Maximum von Mises stress exceeds 10*E",
+        "Check load magnitude, units, and constraints");
+    if (!std::isfinite(max_vm) || max_vm > 10.0 * E) st.status = "fail";
+    b.checks.push_back(st);
+    return b;
+}
+
 inline Bundle verify_contact(const job::Job& j, const Mesh& m,
                              const std::vector<double>& displacement,
                              int iterations, bool converged,

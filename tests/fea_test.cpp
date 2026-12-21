@@ -4535,7 +4535,7 @@ TEST(CliContractTest, CapabilitiesIsCompactByDefaultWithSections) {
     EXPECT_TRUE(full.contains("tool_schemas"));
     EXPECT_TRUE(compact.contains("planned_analysis_ids"));
     EXPECT_FALSE(compact.at("planned_analysis_ids").items().empty());
-    EXPECT_EQ(compact.at("analyses").items().size(), 7u);
+    EXPECT_EQ(compact.at("analyses").items().size(), 8u);
     EXPECT_EQ(full.at("analyses").items().size(), registry::analyses().size());
     for (const auto& a : compact.at("analyses").items()) {
         EXPECT_TRUE(a.at("callable").as_bool());
@@ -4765,8 +4765,8 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 11);
-    EXPECT_EQ(res.at("passed").as_int(), 11);
+    EXPECT_EQ(res.at("total").as_int(), 12);
+    EXPECT_EQ(res.at("passed").as_int(), 12);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -6113,6 +6113,62 @@ TEST(SimContractV2Test, CheckAcceptsJobJsonAsValidateAlias) {
     json::Value v = json::Value::parse(ss.str());
     EXPECT_EQ(v.at("status").as_string(), "ok");
     EXPECT_TRUE(v.at("valid").as_bool());
+}
+
+TEST(NonlinearContractTest, TotalLagrangianCliRunVerifies) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "crucible_nonlinear_contract_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    Mesh m = mesh::generate_structured_quad(1.0, 0.05, 16, 2);
+    std::vector<int> fixed_nodes, tip_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) fixed_nodes.push_back(i);
+        if (std::abs(m.nodes[i].x - 1.0) < 1e-12) tip_nodes.push_back(i);
+    }
+    postprocess::write_mesh_json((dir / "mesh.json").string(), m);
+
+    auto arr_str = [](const std::vector<int>& ids) {
+        std::string s = "[";
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) s += ",";
+            s += std::to_string(ids[i]);
+        }
+        return s + "]";
+    };
+
+    const fs::path jp = dir / "job.json";
+    {
+        std::ofstream f(jp);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"name\": \"q4_nonlinear\",\n"
+          << "  \"mesh\": \"mesh.json\",\n"
+          << "  \"units\": \"SI\",\n"
+          << "  \"analysis\": \"nonlinear\",\n"
+          << "  \"load_steps\": 4,\n"
+          << "  \"max_nr_iter\": 25,\n"
+          << "  \"nr_tol\": 1e-6,\n"
+          << "  \"material\": {\"E\": 200e9, \"nu\": 0.3, \"rho\": 7800.0, \"thickness\": 0.01},\n"
+          << "  \"boundary_conditions\": [\n"
+          << "    {\"type\": \"constraint\", \"nodes\": " << arr_str(fixed_nodes) << "},\n"
+          << "    {\"type\": \"force\", \"nodes\": " << arr_str(tip_nodes) << ", \"components\": [0.0, -1000.0]}\n"
+          << "  ]\n"
+          << "}\n";
+    }
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = dir / "out";
+    auto [rc, out] = run_cli_job_capture(jp.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_EQ(r.at("vv_pack").as_string(), "vv-nonlinear-v1");
+    EXPECT_GT(r.at("results").at("max_displacement_m").as_double(), 0.0);
+    EXPECT_GT(r.at("results").at("max_von_mises_pa").as_double(), 0.0);
+    fs::remove_all(dir);
 }
 
 TEST(OneWayFsiE2ETest, LugPressureAndTractionFromExchangeBundle) {

@@ -26,11 +26,11 @@ the run directory. `--pretty` is for humans and costs more tokens.
 - Mesh inputs: Gmsh ASCII v4.x `.msh` (T3 in 2D, T4, H8, T10) and mesh `.json`
   (2D quads/quad8/tris, hex, tets). Any unsupported or skipped element fails
   validation for stable analyses (no silent skipping).
-- Analyses callable in v1: `static`, `modal`, `thermal` (all stable).
-  Dynamics, nonlinear, contact, buckling, plasticity, adaptive refinement,
-  thermoelastic, step convergence, progress events, CAD meshing, material
-  library, sweeps/optimization and fatigue/creep/composites are declared as
-  `planned` and rejected with a `not_supported` error until promoted.
+- Analyses callable in v1: `static`, `modal`, `thermal`, `thermoelastic`,
+  `buckling`, `plasticity`, `contact`, `nonlinear` (all stable).
+  Dynamics, adaptive refinement, material library, sweeps/optimization and
+  fatigue/creep/composites are declared as `planned` and rejected with a
+  `not_supported` error until promoted.
 - Output: `runs/<name>/` next to the job file by default, or `output_dir`.
   Writes are staged in a hidden sibling directory and renamed atomically.
   Existing directories are never replaced unless `overwrite` is true or

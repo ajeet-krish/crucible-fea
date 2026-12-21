@@ -423,6 +423,7 @@ struct NewtonRaphsonConfig {
     double initial_load_fraction = 0.1;  // first load step fraction
     bool line_search = true;
     int max_line_search = 5;
+    bool verbose = true;
 };
 
 inline NewtonRaphsonResult newton_raphson(
@@ -451,8 +452,10 @@ inline NewtonRaphsonResult newton_raphson(
             f_current[i] = alpha * f_ext[i];
         }
 
-        std::cout << "  Load step " << step + 1 << "/" << config.load_steps
-                  << " (alpha=" << std::fixed << std::setprecision(2) << alpha << ")" << std::endl;
+        if (config.verbose) {
+            std::cout << "  Load step " << step + 1 << "/" << config.load_steps
+                      << " (alpha=" << std::fixed << std::setprecision(2) << alpha << ")" << std::endl;
+        }
 
         // Newton-Raphson iteration for this load step
         u.assign(ndof, 0.0);  // incremental displacement
@@ -487,9 +490,11 @@ inline NewtonRaphsonResult newton_raphson(
 
             double rel_tol = (f_norm > 1e-30) ? r_norm / f_norm : r_norm;
 
-            std::cout << "    Iteration " << iter + 1
-                      << ": ||r|| = " << std::scientific << std::setprecision(2) << r_norm
-                      << ", ||r||/||f|| = " << rel_tol << std::endl;
+            if (config.verbose) {
+                std::cout << "    Iteration " << iter + 1
+                          << ": ||r|| = " << std::scientific << std::setprecision(2) << r_norm
+                          << ", ||r||/||f|| = " << rel_tol << std::endl;
+            }
 
             if (rel_tol < config.relative_tolerance ||
                 r_norm < config.absolute_tolerance) {
@@ -522,7 +527,7 @@ inline NewtonRaphsonResult newton_raphson(
             M.setup(K_T);
             auto solve_result = cg.solve(K_T, residual, M);
 
-            if (!solve_result.converged) {
+            if (!solve_result.converged && config.verbose) {
                 std::cout << "    WARNING: CG did not converge in Newton step" << std::endl;
             }
 
@@ -558,7 +563,9 @@ inline NewtonRaphsonResult newton_raphson(
 
                     alpha_ls *= 0.5;
                     if (ls == config.max_line_search - 1) {
-                        std::cout << "    Line search failed, using alpha=0" << std::endl;
+                        if (config.verbose) {
+                            std::cout << "    Line search failed, using alpha=0" << std::endl;
+                        }
                         alpha_ls = 0.0;
                     }
                 }
@@ -575,14 +582,16 @@ inline NewtonRaphsonResult newton_raphson(
         }
 
         if (!result.converged) {
-            std::cout << "  Newton-Raphson did NOT converge at load step " << step + 1 << std::endl;
+            if (config.verbose) {
+                std::cout << "  Newton-Raphson did NOT converge at load step " << step + 1 << std::endl;
+            }
             break;
         }
     }
 
     result.displacement = u_total;
 
-    if (result.converged) {
+    if (result.converged && config.verbose) {
         std::cout << "  Newton-Raphson converged in " << result.iterations
                   << " iterations (final residual: " << std::scientific
                   << result.final_residual_norm << ")" << std::endl;

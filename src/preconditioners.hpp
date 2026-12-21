@@ -511,102 +511,117 @@ struct BlockJacobi {
 };
 
 // ------------------------------------------------------------------
-// AggregationAMG: 2-level unsmoothed aggregation algebraic multigrid
-// with symmetric damped-Jacobi smoother (guarantees SPD M for CG).
+// AggregationAMG: multi-level recursive V-cycle unsmoothed aggregation
+// algebraic multigrid with symmetric damped-Jacobi smoother (guarantees
+// strictly linear SPD M for CG).
 // ------------------------------------------------------------------
 struct AggregationAMG {
-    CSRMatrix A_fine;
-    CSRMatrix A_coarse;
-    std::vector<double> d_inv;
-    std::vector<double> dc_inv;
-    std::vector<int> agg_of;
-    int n_coarse = 0;
+    struct Level {
+        CSRMatrix A;
+        std::vector<double> d_inv;
+        std::vector<int> agg_of;
+        int n_coarse = 0;
+    };
+
+    std::vector<Level> levels;
     double omega = 0.45;
+    int max_levels = 4;
 
-    void setup(const CSRMatrix& A, double theta = 0.25) {
-        A_fine = A;
-        const int n = A.nrows;
-        d_inv.assign(static_cast<size_t>(n), 1.0);
-        agg_of.assign(static_cast<size_t>(n), -1);
-        n_coarse = 0;
-        if (n == 0) return;
+    void setup(const CSRMatrix& A_top, double theta = 0.25) {
+        levels.clear();
+        if (A_top.nrows == 0) return;
+        CSRMatrix cur = A_top;
+        for (int lvl = 0; lvl < max_levels; ++lvl) {
+            Level L;
+            L.A = cur;
+            const int n = L.A.nrows;
+            L.d_inv.assign(static_cast<size_t>(n), 1.0);
+            std::vector<double> diag(static_cast<size_t>(n), 1.0);
+            for (int i = 0; i < n; ++i) {
+                const double d = L.A.diagonal(i);
+                diag[static_cast<size_t>(i)] = std::max(std::abs(d), 1e-30);
+                L.d_inv[static_cast<size_t>(i)] = (std::abs(d) > 1e-15) ? (omega / d) : 1.0;
+            }
 
-        std::vector<double> diag(static_cast<size_t>(n), 1.0);
-        for (int i = 0; i < n; ++i) {
-            const double d = A.diagonal(i);
-            diag[static_cast<size_t>(i)] = std::max(std::abs(d), 1e-30);
-            d_inv[static_cast<size_t>(i)] = (std::abs(d) > 1e-15) ? (omega / d) : 1.0;
-        }
+            if (lvl + 1 >= max_levels || n <= 64) {
+                levels.push_back(std::move(L));
+                break;
+            }
 
-        for (int i = 0; i < n; ++i) {
-            if (agg_of[static_cast<size_t>(i)] >= 0) continue;
-            const int cid = n_coarse++;
-            agg_of[static_cast<size_t>(i)] = cid;
-            for (int k = A.row_ptr[i]; k < A.row_ptr[i + 1]; ++k) {
-                const int j = A.col_ind[k];
-                if (j == i || agg_of[static_cast<size_t>(j)] >= 0) continue;
-                const double thresh = theta * std::sqrt(diag[static_cast<size_t>(i)] * diag[static_cast<size_t>(j)]);
-                if (std::abs(A.values[k]) >= thresh) {
-                    agg_of[static_cast<size_t>(j)] = cid;
+            L.agg_of.assign(static_cast<size_t>(n), -1);
+            L.n_coarse = 0;
+            for (int i = 0; i < n; ++i) {
+                if (L.agg_of[static_cast<size_t>(i)] >= 0) continue;
+                const int cid = L.n_coarse++;
+                L.agg_of[static_cast<size_t>(i)] = cid;
+                for (int k = L.A.row_ptr[i]; k < L.A.row_ptr[i + 1]; ++k) {
+                    const int j = L.A.col_ind[k];
+                    if (j == i || L.agg_of[static_cast<size_t>(j)] >= 0) continue;
+                    const double thresh = theta * std::sqrt(diag[static_cast<size_t>(i)] * diag[static_cast<size_t>(j)]);
+                    if (std::abs(L.A.values[k]) >= thresh) {
+                        L.agg_of[static_cast<size_t>(j)] = cid;
+                    }
                 }
             }
+
+            if (L.n_coarse <= 0 || L.n_coarse > static_cast<int>(0.85 * n)) {
+                L.agg_of.clear();
+                L.n_coarse = 0;
+                levels.push_back(std::move(L));
+                break;
+            }
+
+            COOMatrix Ac_coo(L.n_coarse, L.n_coarse);
+            for (int i = 0; i < n; ++i) {
+                const int ci = L.agg_of[static_cast<size_t>(i)];
+                for (int k = L.A.row_ptr[i]; k < L.A.row_ptr[i + 1]; ++k) {
+                    const int cj = L.agg_of[static_cast<size_t>(L.A.col_ind[k])];
+                    Ac_coo.add(ci, cj, L.A.values[k]);
+                }
+            }
+            cur = Ac_coo.to_csr();
+            levels.push_back(std::move(L));
+        }
+    }
+
+    void v_cycle(size_t lvl, const std::vector<double>& r, std::vector<double>& z) const {
+        const Level& L = levels[lvl];
+        const int n = L.A.nrows;
+        z.assign(static_cast<size_t>(n), 0.0);
+        if (n == 0) return;
+
+        // Pre-smooth: z = S * r
+        for (int i = 0; i < n; ++i) {
+            z[static_cast<size_t>(i)] = L.d_inv[static_cast<size_t>(i)] * r[static_cast<size_t>(i)];
         }
 
-        COOMatrix Ac_coo(n_coarse, n_coarse);
-        for (int i = 0; i < n; ++i) {
-            const int ci = agg_of[static_cast<size_t>(i)];
-            for (int k = A.row_ptr[i]; k < A.row_ptr[i + 1]; ++k) {
-                const int cj = agg_of[static_cast<size_t>(A.col_ind[k])];
-                Ac_coo.add(ci, cj, A.values[k]);
+        if (lvl + 1 < levels.size() && L.n_coarse > 0) {
+            std::vector<double> Az(static_cast<size_t>(n), 0.0);
+            L.A.multiply(z, Az);
+            std::vector<double> rc(static_cast<size_t>(L.n_coarse), 0.0);
+            for (int i = 0; i < n; ++i) {
+                rc[static_cast<size_t>(L.agg_of[static_cast<size_t>(i)])] +=
+                    r[static_cast<size_t>(i)] - Az[static_cast<size_t>(i)];
+            }
+            std::vector<double> ec;
+            v_cycle(lvl + 1, rc, ec);
+            for (int i = 0; i < n; ++i) {
+                z[static_cast<size_t>(i)] += ec[static_cast<size_t>(L.agg_of[static_cast<size_t>(i)])];
             }
         }
-        A_coarse = Ac_coo.to_csr();
-        dc_inv.assign(static_cast<size_t>(n_coarse), 1.0);
-        for (int i = 0; i < n_coarse; ++i) {
-            const double d = A_coarse.diagonal(i);
-            dc_inv[static_cast<size_t>(i)] = (std::abs(d) > 1e-15) ? (1.0 / d) : 1.0;
+
+        // Post-smooth: z += S * (r - A * z)
+        std::vector<double> Az2(static_cast<size_t>(n), 0.0);
+        L.A.multiply(z, Az2);
+        for (int i = 0; i < n; ++i) {
+            z[static_cast<size_t>(i)] +=
+                L.d_inv[static_cast<size_t>(i)] * (r[static_cast<size_t>(i)] - Az2[static_cast<size_t>(i)]);
         }
     }
 
     void apply(const std::vector<double>& r, std::vector<double>& z) const {
-        const int n = A_fine.nrows;
-        if (n == 0 || static_cast<int>(r.size()) < n) return;
-        z.assign(static_cast<size_t>(n), 0.0);
-
-        // 1. Symmetric pre-smooth: z = S * r
-        for (int i = 0; i < n; ++i) {
-            z[static_cast<size_t>(i)] = d_inv[static_cast<size_t>(i)] * r[static_cast<size_t>(i)];
-        }
-
-        if (n_coarse > 0) {
-            // 2. Fine residual: r_fine = r - A_fine * z
-            std::vector<double> Az(static_cast<size_t>(n), 0.0);
-            A_fine.multiply(z, Az);
-            std::vector<double> rc(static_cast<size_t>(n_coarse), 0.0);
-            for (int i = 0; i < n; ++i) {
-                rc[static_cast<size_t>(agg_of[static_cast<size_t>(i)])] +=
-                    r[static_cast<size_t>(i)] - Az[static_cast<size_t>(i)];
-            }
-
-            // 3. Coarse correction (symmetric damped Jacobi on A_coarse)
-            std::vector<double> ec(static_cast<size_t>(n_coarse), 0.0);
-            for (int i = 0; i < n_coarse; ++i) {
-                ec[static_cast<size_t>(i)] = dc_inv[static_cast<size_t>(i)] * rc[static_cast<size_t>(i)];
-            }
-
-            // 4. Prolongate
-            for (int i = 0; i < n; ++i) {
-                z[static_cast<size_t>(i)] += ec[static_cast<size_t>(agg_of[static_cast<size_t>(i)])];
-            }
-        }
-
-        // 5. Symmetric post-smooth: z += S * (r - A_fine * z)
-        std::vector<double> Az2(static_cast<size_t>(n), 0.0);
-        A_fine.multiply(z, Az2);
-        for (int i = 0; i < n; ++i) {
-            z[static_cast<size_t>(i)] +=
-                d_inv[static_cast<size_t>(i)] * (r[static_cast<size_t>(i)] - Az2[static_cast<size_t>(i)]);
-        }
+        if (levels.empty() || static_cast<int>(r.size()) < levels[0].A.nrows) return;
+        v_cycle(0, r, z);
     }
 };
 

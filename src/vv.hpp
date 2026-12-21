@@ -7,6 +7,7 @@
 #include "thermal.hpp"
 #include "buckling.hpp"
 #include "plasticity.hpp"
+#include "nonlinear.hpp"
 #include "mesh.hpp"
 #include "hash.hpp"
 #include <algorithm>
@@ -54,6 +55,10 @@ inline const std::vector<std::string>& plasticity_benchmark_ids() {
 }
 inline const std::vector<std::string>& contact_benchmark_ids() {
     static const std::vector<std::string> v = {"contact_q4_rigid_stop"};
+    return v;
+}
+inline const std::vector<std::string>& nonlinear_benchmark_ids() {
+    static const std::vector<std::string> v = {"nonlinear_q4_large_deflection_cantilever"};
     return v;
 }
 
@@ -145,6 +150,15 @@ inline json::Value pack_scope(const std::string& pack) {
         s.set("limits", string_array_json({"2D frictionless node-to-surface penalty contact"}));
         return s;
     }
+    if (pack == "vv-nonlinear-v1") {
+        s.set("analysis", json::Value::string("nonlinear"));
+        s.set("elements", string_array_json({"Q4 (2D)"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force"}));
+        s.set("checks", string_array_json(registry::nonlinear_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("limits", string_array_json({"2D Total Lagrangian geometric nonlinearity"}));
+        return s;
+    }
     return json::Value::null();
 }
 
@@ -159,6 +173,7 @@ inline json::Value packs_json() {
         {"vv-buckling-v1", "buckling", &buckling_benchmark_ids()},
         {"vv-plasticity-v1", "plasticity", &plasticity_benchmark_ids()},
         {"vv-contact-v1", "contact", &contact_benchmark_ids()},
+        {"vv-nonlinear-v1", "nonlinear", &nonlinear_benchmark_ids()},
     };
     for (const auto& p : packs) {
         json::Value o = json::Value::object();
@@ -178,6 +193,7 @@ inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pa
     if (pack == "vv-buckling-v1") return buckling_benchmark_ids();
     if (pack == "vv-plasticity-v1") return plasticity_benchmark_ids();
     if (pack == "vv-contact-v1") return contact_benchmark_ids();
+    if (pack == "vv-nonlinear-v1") return nonlinear_benchmark_ids();
     static const std::vector<std::string> empty;
     return empty;
 }
@@ -744,6 +760,56 @@ inline json::Value run_static_nafems_le1_elliptic_membrane() {
                        "relative_to_NAFEMS_LE1");
 }
 
+inline json::Value run_nonlinear_q4_large_deflection_cantilever() {
+    const double L = 1.0, H = 0.05;
+    Mesh m = mesh::generate_structured_quad(L, H, 20, 2);
+    m.mat = Material{200.0e9, 0.3, 7800.0, 0.01};
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+    }
+    std::vector<int> tip_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x - L) < 1e-12) tip_nodes.push_back(i);
+    }
+    const double P = -5000.0;
+    std::vector<double> f_ext(static_cast<size_t>(m.num_dofs()), 0.0);
+    for (int nid : tip_nodes) {
+        const double fy = P / static_cast<double>(tip_nodes.size());
+        m.neumann.push_back({nid, 1, fy});
+        f_ext[static_cast<size_t>(m.dof_index(nid, 1))] = fy;
+    }
+
+    fea::SolverConfig lcfg;
+    lcfg.solver = LinearSolverType::AUTO;
+    lcfg.verbose = false;
+    auto lres = fea::solve(m, lcfg);
+
+    nonlinear::NewtonRaphsonConfig ncfg;
+    ncfg.load_steps = 5;
+    ncfg.max_iterations = 25;
+    ncfg.relative_tolerance = 1e-6;
+    ncfg.initial_load_fraction = 0.2;
+    ncfg.verbose = false;
+    auto nres = nonlinear::newton_raphson(m, f_ext, ncfg);
+
+    double w_lin = 0.0, w_nl = 0.0;
+    for (int nid : tip_nodes) {
+        w_lin += std::abs(lres.displacement[static_cast<size_t>(m.dof_index(nid, 1))]);
+        w_nl += std::abs(nres.displacement[static_cast<size_t>(m.dof_index(nid, 1))]);
+    }
+    w_lin /= static_cast<double>(tip_nodes.size());
+    w_nl /= static_cast<double>(tip_nodes.size());
+    const double ratio = (w_lin > 1e-30) ? (w_nl / w_lin) : 0.0;
+    bool passed = nres.converged && w_nl > 0.0 && w_nl < w_lin;
+    return case_result("nonlinear_q4_large_deflection_cantilever", "nonlinear", passed,
+                       "nonlinear_to_linear_deflection_ratio", ratio, 0.0, 1.0,
+                       "strictly_less_than_1_geometric_stiffening");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
     if (id == "static_t10_cantilever_bending") return run_static_t10_cantilever_bending();
@@ -756,6 +822,7 @@ inline json::Value run_benchmark(const std::string& id) {
     if (id == "buckling_q4_euler_column") return run_buckling_q4_euler_column();
     if (id == "plasticity_t10_uniaxial_yield") return run_plasticity_t10_uniaxial_yield();
     if (id == "contact_q4_rigid_stop") return run_contact_q4_rigid_stop();
+    if (id == "nonlinear_q4_large_deflection_cantilever") return run_nonlinear_q4_large_deflection_cantilever();
     json::Value o = json::Value::object();
     o.set("id", json::Value::string(id));
     o.set("passed", json::Value::boolean(false));
@@ -776,7 +843,8 @@ inline json::Value run_all_benchmarks() {
                            "thermoelastic_q4_constrained_bar",
                            "buckling_q4_euler_column",
                            "plasticity_t10_uniaxial_yield",
-                           "contact_q4_rigid_stop"}) {
+                           "contact_q4_rigid_stop",
+                           "nonlinear_q4_large_deflection_cantilever"}) {
         json::Value c = run_benchmark(id);
         if (c.contains("passed") && c.at("passed").is_bool() && c.at("passed").as_bool()) ++passed;
         else ++failed;
