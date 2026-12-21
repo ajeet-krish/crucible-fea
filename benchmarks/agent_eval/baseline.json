@@ -5,15 +5,15 @@
   "passed": 6,
   "failed": 0,
   "total_calls": 16,
-  "total_stdout_bytes": 29693,
+  "total_stdout_bytes": 29688,
   "tasks": [
     {
       "id": "T1_bracket_step_to_verified",
       "passed": true,
       "skipped": false,
       "calls": 4,
-      "stdout_bytes": 6281,
-      "elapsed_ms": 417.5,
+      "stdout_bytes": 6280,
+      "elapsed_ms": 323.77,
       "verdict": "verified"
     },
     {
@@ -21,8 +21,8 @@
       "passed": true,
       "skipped": false,
       "calls": 4,
-      "stdout_bytes": 7803,
-      "elapsed_ms": 336.83,
+      "stdout_bytes": 7801,
+      "elapsed_ms": 285.68,
       "verdict": "verified"
     },
     {
@@ -30,8 +30,8 @@
       "passed": true,
       "skipped": false,
       "calls": 2,
-      "stdout_bytes": 4051,
-      "elapsed_ms": 58.21,
+      "stdout_bytes": 4050,
+      "elapsed_ms": 41.8,
       "verdict": "verified"
     },
     {
@@ -39,8 +39,8 @@
       "passed": true,
       "skipped": false,
       "calls": 2,
-      "stdout_bytes": 3872,
-      "elapsed_ms": 55.71,
+      "stdout_bytes": 3871,
+      "elapsed_ms": 38.96,
       "verdict": "verified"
     },
     {
@@ -49,7 +49,7 @@
       "skipped": false,
       "calls": 2,
       "stdout_bytes": 3758,
-      "elapsed_ms": 5435.3,
+      "elapsed_ms": 3441.21,
       "verdict": "verified"
     },
     {
@@ -58,7 +58,7 @@
       "skipped": false,
       "calls": 2,
       "stdout_bytes": 3928,
-      "elapsed_ms": 54.41,
+      "elapsed_ms": 42.73,
       "verdict": "verified"
     }
   ]

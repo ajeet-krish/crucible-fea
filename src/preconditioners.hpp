@@ -511,9 +511,109 @@ struct BlockJacobi {
 };
 
 // ------------------------------------------------------------------
+// AggregationAMG: 2-level unsmoothed aggregation algebraic multigrid
+// with symmetric damped-Jacobi smoother (guarantees SPD M for CG).
+// ------------------------------------------------------------------
+struct AggregationAMG {
+    CSRMatrix A_fine;
+    CSRMatrix A_coarse;
+    std::vector<double> d_inv;
+    std::vector<double> dc_inv;
+    std::vector<int> agg_of;
+    int n_coarse = 0;
+    double omega = 0.45;
+
+    void setup(const CSRMatrix& A, double theta = 0.25) {
+        A_fine = A;
+        const int n = A.nrows;
+        d_inv.assign(static_cast<size_t>(n), 1.0);
+        agg_of.assign(static_cast<size_t>(n), -1);
+        n_coarse = 0;
+        if (n == 0) return;
+
+        std::vector<double> diag(static_cast<size_t>(n), 1.0);
+        for (int i = 0; i < n; ++i) {
+            const double d = A.diagonal(i);
+            diag[static_cast<size_t>(i)] = std::max(std::abs(d), 1e-30);
+            d_inv[static_cast<size_t>(i)] = (std::abs(d) > 1e-15) ? (omega / d) : 1.0;
+        }
+
+        for (int i = 0; i < n; ++i) {
+            if (agg_of[static_cast<size_t>(i)] >= 0) continue;
+            const int cid = n_coarse++;
+            agg_of[static_cast<size_t>(i)] = cid;
+            for (int k = A.row_ptr[i]; k < A.row_ptr[i + 1]; ++k) {
+                const int j = A.col_ind[k];
+                if (j == i || agg_of[static_cast<size_t>(j)] >= 0) continue;
+                const double thresh = theta * std::sqrt(diag[static_cast<size_t>(i)] * diag[static_cast<size_t>(j)]);
+                if (std::abs(A.values[k]) >= thresh) {
+                    agg_of[static_cast<size_t>(j)] = cid;
+                }
+            }
+        }
+
+        COOMatrix Ac_coo(n_coarse, n_coarse);
+        for (int i = 0; i < n; ++i) {
+            const int ci = agg_of[static_cast<size_t>(i)];
+            for (int k = A.row_ptr[i]; k < A.row_ptr[i + 1]; ++k) {
+                const int cj = agg_of[static_cast<size_t>(A.col_ind[k])];
+                Ac_coo.add(ci, cj, A.values[k]);
+            }
+        }
+        A_coarse = Ac_coo.to_csr();
+        dc_inv.assign(static_cast<size_t>(n_coarse), 1.0);
+        for (int i = 0; i < n_coarse; ++i) {
+            const double d = A_coarse.diagonal(i);
+            dc_inv[static_cast<size_t>(i)] = (std::abs(d) > 1e-15) ? (1.0 / d) : 1.0;
+        }
+    }
+
+    void apply(const std::vector<double>& r, std::vector<double>& z) const {
+        const int n = A_fine.nrows;
+        if (n == 0 || static_cast<int>(r.size()) < n) return;
+        z.assign(static_cast<size_t>(n), 0.0);
+
+        // 1. Symmetric pre-smooth: z = S * r
+        for (int i = 0; i < n; ++i) {
+            z[static_cast<size_t>(i)] = d_inv[static_cast<size_t>(i)] * r[static_cast<size_t>(i)];
+        }
+
+        if (n_coarse > 0) {
+            // 2. Fine residual: r_fine = r - A_fine * z
+            std::vector<double> Az(static_cast<size_t>(n), 0.0);
+            A_fine.multiply(z, Az);
+            std::vector<double> rc(static_cast<size_t>(n_coarse), 0.0);
+            for (int i = 0; i < n; ++i) {
+                rc[static_cast<size_t>(agg_of[static_cast<size_t>(i)])] +=
+                    r[static_cast<size_t>(i)] - Az[static_cast<size_t>(i)];
+            }
+
+            // 3. Coarse correction (symmetric damped Jacobi on A_coarse)
+            std::vector<double> ec(static_cast<size_t>(n_coarse), 0.0);
+            for (int i = 0; i < n_coarse; ++i) {
+                ec[static_cast<size_t>(i)] = dc_inv[static_cast<size_t>(i)] * rc[static_cast<size_t>(i)];
+            }
+
+            // 4. Prolongate
+            for (int i = 0; i < n; ++i) {
+                z[static_cast<size_t>(i)] += ec[static_cast<size_t>(agg_of[static_cast<size_t>(i)])];
+            }
+        }
+
+        // 5. Symmetric post-smooth: z += S * (r - A_fine * z)
+        std::vector<double> Az2(static_cast<size_t>(n), 0.0);
+        A_fine.multiply(z, Az2);
+        for (int i = 0; i < n; ++i) {
+            z[static_cast<size_t>(i)] +=
+                d_inv[static_cast<size_t>(i)] * (r[static_cast<size_t>(i)] - Az2[static_cast<size_t>(i)]);
+        }
+    }
+};
+
+// ------------------------------------------------------------------
 // Preconditioner selection: auto-select based on matrix properties
 // ------------------------------------------------------------------
-enum class PreconditionerType { JACOBI, SSOR, IC0, BLOCK_JACOBI };
+enum class PreconditionerType { JACOBI, SSOR, IC0, BLOCK_JACOBI, AMG };
 
 inline const char* preconditioner_name(PreconditionerType t) {
     switch (t) {
@@ -521,6 +621,7 @@ inline const char* preconditioner_name(PreconditionerType t) {
         case PreconditionerType::SSOR:         return "SSOR";
         case PreconditionerType::IC0:          return "IC(0)";
         case PreconditionerType::BLOCK_JACOBI: return "Block Jacobi";
+        case PreconditionerType::AMG:          return "AMG";
     }
     return "Unknown";
 }

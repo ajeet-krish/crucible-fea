@@ -670,6 +670,11 @@ inline int check_command(const std::string& run_path_arg, bool pretty) {
             job::fail(3, "schema_error", "result", std::string("invalid result JSON: ") + e.what());
         }
         if (!v.is_object()) job::fail(3, "schema_error", "result", "result JSON must be an object");
+        if (!fs::is_directory(fs::absolute(run_path_arg)) &&
+            v.contains("boundary_conditions") && v.contains("mesh") &&
+            !v.contains("verdict") && !v.contains("results")) {
+            return validate_command(p.string(), CliOverrides{}, pretty);
+        }
         const json::Value* sv = v.find("schema_version");
         if (!sv || !sv->is_number() || sv->as_int() != registry::SCHEMA_VERSION) {
             job::fail(3, "schema_error", "result",

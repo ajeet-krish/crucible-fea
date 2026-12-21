@@ -376,7 +376,7 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
     for (const char* s : {"auto", "cholesky", "eigen", "cg"}) solvers.push(json::Value::string(s));
     out.set("solvers", std::move(solvers));
     json::Value precs = json::Value::array();
-    for (const char* p : {"jacobi", "ssor", "ic0", "block"}) precs.push(json::Value::string(p));
+    for (const char* p : {"jacobi", "ssor", "ic0", "block", "amg"}) precs.push(json::Value::string(p));
     out.set("preconditioners", std::move(precs));
 
     json::Value profiles = json::Value::object();

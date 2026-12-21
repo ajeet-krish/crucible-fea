@@ -4765,8 +4765,8 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 10);
-    EXPECT_EQ(res.at("passed").as_int(), 10);
+    EXPECT_EQ(res.at("total").as_int(), 11);
+    EXPECT_EQ(res.at("passed").as_int(), 11);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -6070,6 +6070,49 @@ TEST(SurfaceExchangeTest, ExportSurfaceProducesValidBundle) {
 
     fs::remove_all(out_dir);
     fs::remove_all(ex_dir);
+}
+
+TEST(PreconditionerTest, AggregationAMGConvergesFasterThanJacobi) {
+    Mesh m = mesh::generate_structured_quad(2.0, 0.5, 24, 6);
+    m.mat = Material::steel();
+    m.plane = PlaneType::STRESS;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+        }
+        if (std::abs(m.nodes[i].x - 2.0) < 1e-12) {
+            m.neumann.push_back({i, 1, -1000.0});
+        }
+    }
+    fea::SolverConfig cfg_j;
+    cfg_j.solver = LinearSolverType::CG;
+    cfg_j.prec = preconditioners::PreconditionerType::JACOBI;
+    cfg_j.verbose = false;
+    auto r_j = fea::solve(m, cfg_j);
+
+    fea::SolverConfig cfg_amg;
+    cfg_amg.solver = LinearSolverType::CG;
+    cfg_amg.prec = preconditioners::PreconditionerType::AMG;
+    cfg_amg.verbose = false;
+    auto r_amg = fea::solve(m, cfg_amg);
+
+    EXPECT_TRUE(r_j.cg_converged);
+    EXPECT_TRUE(r_amg.cg_converged);
+    EXPECT_LT(r_amg.cg_iterations, r_j.cg_iterations);
+}
+
+TEST(SimContractV2Test, CheckAcceptsJobJsonAsValidateAlias) {
+    const std::string src = CRUCIBLE_SOURCE_DIR;
+    const std::string job_path = src + "/examples/jobs/lug_static.json";
+    std::ostringstream ss;
+    std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+    int rc = cli::check_command(job_path, false);
+    std::cout.rdbuf(old);
+    ASSERT_EQ(rc, 0) << ss.str();
+    json::Value v = json::Value::parse(ss.str());
+    EXPECT_EQ(v.at("status").as_string(), "ok");
+    EXPECT_TRUE(v.at("valid").as_bool());
 }
 
 TEST(OneWayFsiE2ETest, LugPressureAndTractionFromExchangeBundle) {

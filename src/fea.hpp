@@ -644,6 +644,19 @@ inline SolveResult solve(Mesh& m, const SolverConfig& config) {
             u = result.x;
             cg_iters = result.iterations;
             cg_conv = result.converged;
+        } else if (prec_type == preconditioners::PreconditionerType::AMG) {
+            preconditioners::AggregationAMG M;
+            const auto ts = std::chrono::high_resolution_clock::now();
+            M.setup(K_csr);
+            const auto tt = std::chrono::high_resolution_clock::now();
+            CGSolver cg(config.cg_max_iter, config.cg_tol);
+            auto result = cg.solve(K_csr, f, M);
+            const auto te = std::chrono::high_resolution_clock::now();
+            setup_time_ms = ms_between(ts, tt);
+            solve_only_time_ms = ms_between(tt, te);
+            u = result.x;
+            cg_iters = result.iterations;
+            cg_conv = result.converged;
         } else {
             preconditioners::Jacobi M;
             const auto ts = std::chrono::high_resolution_clock::now();
@@ -863,6 +876,14 @@ inline ContactSolveResult solve_with_contact(
             cg_conv = result.converged;
         } else if (prec_type == preconditioners::PreconditionerType::BLOCK_JACOBI) {
             preconditioners::BlockJacobi M(2);
+            M.setup(K_csr);
+            CGSolver cg(10000, 1e-10);
+            auto result = cg.solve(K_csr, f, M);
+            u = result.x;
+            cg_iters = result.iterations;
+            cg_conv = result.converged;
+        } else if (prec_type == preconditioners::PreconditionerType::AMG) {
+            preconditioners::AggregationAMG M;
             M.setup(K_csr);
             CGSolver cg(10000, 1e-10);
             auto result = cg.solve(K_csr, f, M);

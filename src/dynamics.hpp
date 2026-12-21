@@ -819,7 +819,8 @@ inline ModalResult modal_analysis(
         preconditioners::PreconditionerType::JACOBI;
     std::variant<preconditioners::Jacobi, preconditioners::SSOR,
                  preconditioners::IncompleteCholesky,
-                 preconditioners::BlockJacobi> precond;
+                 preconditioners::BlockJacobi,
+                 preconditioners::AggregationAMG> precond;
 
     runtime::check_interrupt_now();
     if (path == LinearSolverType::EIGEN_LDLT) {
@@ -841,6 +842,11 @@ inline ModalResult modal_analysis(
             }
             case preconditioners::PreconditionerType::BLOCK_JACOBI: {
                 auto& p = precond.emplace<preconditioners::BlockJacobi>(m.effective_dim());
+                p.setup(A_ff);
+                break;
+            }
+            case preconditioners::PreconditionerType::AMG: {
+                auto& p = precond.emplace<preconditioners::AggregationAMG>();
                 p.setup(A_ff);
                 break;
             }

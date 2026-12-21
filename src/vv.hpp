@@ -27,6 +27,7 @@ inline const std::vector<std::string>& static_benchmark_ids() {
     static const std::vector<std::string> v = {
         "static_q4_patch_constant_strain",
         "static_t10_cantilever_bending",
+        "static_nafems_le1_elliptic_membrane",
         "static_reaction_balance",
         "convergence_gci_synthetic"};
     return v;
@@ -632,6 +633,7 @@ inline json::Value run_static_t10_cantilever_bending() {
 
     fea::SolverConfig cfg;
     cfg.solver = LinearSolverType::AUTO;
+    cfg.verbose = false;
     auto res = fea::solve(m, cfg);
     double sum_uy = 0.0;
     for (int nid : tip_nodes) sum_uy += res.displacement[static_cast<size_t>(3 * nid + 1)];
@@ -650,9 +652,102 @@ inline json::Value run_static_t10_cantilever_bending() {
                        "relative_to_Timoshenko");
 }
 
+inline json::Value run_static_nafems_le1_elliptic_membrane() {
+    // NAFEMS LE1 quarter-symmetry elliptic membrane in plane stress
+    // Inner ellipse: a1 = 2.0 m, b1 = 1.0 m; Outer ellipse: a2 = 3.25 m, b2 = 2.75 m
+    // Uniform outward normal pressure p = 10 MPa on outer ellipse; ref sigma_yy at (2.0, 0.0) = 92.7 MPa
+    const double a1 = 2.0, b1 = 1.0, a2 = 3.25, b2 = 2.75, t = 0.1, p_out = 10.0e6;
+    const int nu_div = 18, nv_div = 36;
+    const double pi_half = 0.5 * std::acos(-1.0);
+
+    Mesh m;
+    m.dim = 2;
+    m.plane = PlaneType::STRESS;
+    m.mat = Material{210.0e9, 0.3, 7800.0, t};
+
+    const int n_u = 2 * nu_div + 1;
+    const int n_v = 2 * nv_div + 1;
+    std::vector<std::vector<int>> nid(static_cast<size_t>(n_u), std::vector<int>(static_cast<size_t>(n_v), -1));
+    for (int iu = 0; iu < n_u; ++iu) {
+        const double u = static_cast<double>(iu) / (2 * nu_div);
+        const double au = a1 + u * (a2 - a1);
+        const double bu = b1 + u * (b2 - b1);
+        for (int iv = 0; iv < n_v; ++iv) {
+            if ((iu % 2 == 1) && (iv % 2 == 1)) continue;  // Q8 has no center node
+            const double v = pi_half * static_cast<double>(iv) / (2 * nv_div);
+            const int id = static_cast<int>(m.nodes.size());
+            m.nodes.push_back({au * std::cos(v), bu * std::sin(v), 0.0});
+            nid[static_cast<size_t>(iu)][static_cast<size_t>(iv)] = id;
+        }
+    }
+
+    for (int eu = 0; eu < nu_div; ++eu) {
+        const int u0 = 2 * eu, u1 = u0 + 1, u2 = u0 + 2;
+        for (int ev = 0; ev < nv_div; ++ev) {
+            const int v0 = 2 * ev, v1 = v0 + 1, v2 = v0 + 2;
+            m.quad8_elements.push_back({
+                nid[u0][v0], nid[u2][v0], nid[u2][v2], nid[u0][v2],
+                nid[u1][v0], nid[u2][v1], nid[u1][v2], nid[u0][v1]
+            });
+        }
+    }
+
+    // Symmetry BCs: y=0 (iv=0) -> u_y=0; x=0 (iv=2*nv_div) -> u_x=0
+    for (int iu = 0; iu < n_u; ++iu) {
+        m.dirichlet.push_back({nid[static_cast<size_t>(iu)][0], 1, 0.0});
+        m.dirichlet.push_back({nid[static_cast<size_t>(iu)][static_cast<size_t>(2 * nv_div)], 0, 0.0});
+    }
+
+    // Consistent 3-point Gauss outward pressure on outer ellipse (iu = 2*nu_div)
+    const double gp3[3] = {-std::sqrt(3.0 / 5.0), 0.0, std::sqrt(3.0 / 5.0)};
+    const double gw3[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
+    for (int ev = 0; ev < nv_div; ++ev) {
+        const int ids[3] = {
+            nid[static_cast<size_t>(2 * nu_div)][static_cast<size_t>(2 * ev)],
+            nid[static_cast<size_t>(2 * nu_div)][static_cast<size_t>(2 * ev + 2)],
+            nid[static_cast<size_t>(2 * nu_div)][static_cast<size_t>(2 * ev + 1)]
+        };
+        for (int g = 0; g < 3; ++g) {
+            const double xi = gp3[g];
+            const double N[3] = {0.5 * xi * (xi - 1.0), 0.5 * xi * (xi + 1.0), 1.0 - xi * xi};
+            const double dN[3] = {xi - 0.5, xi + 0.5, -2.0 * xi};
+            double dxdxi = 0.0, dydxi = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                dxdxi += dN[k] * m.nodes[static_cast<size_t>(ids[k])].x;
+                dydxi += dN[k] * m.nodes[static_cast<size_t>(ids[k])].y;
+            }
+            // As v increases from 0 to pi/2, outward normal * ds = (dy/dxi, -dx/dxi) * dxi
+            const double fx_seg = p_out * t * dydxi * gw3[g];
+            const double fy_seg = p_out * t * (-dxdxi) * gw3[g];
+            for (int k = 0; k < 3; ++k) {
+                m.neumann.push_back({ids[k], 0, N[k] * fx_seg});
+                m.neumann.push_back({ids[k], 1, N[k] * fy_seg});
+            }
+        }
+    }
+
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::AUTO;
+    cfg.verbose = false;
+    auto res = fea::solve(m, cfg);
+    // Element 0 is at (u in [0, 1/nu_div], v in [0, pi/(2*nv_div)]); extrapolate or read centroid near (2.0, 0.0)
+    const double syy_0 = res.stresses[0].sigma_yy;
+    const double syy_1 = res.stresses[static_cast<size_t>(nv_div)].sigma_yy;
+    // Linear radial extrapolation from centroids at u=0.5/nu_div and u=1.5/nu_div to u=0 (x=2.0, y=0.0)
+    const double syy_D = 1.5 * syy_0 - 0.5 * syy_1;
+    const double ref_syy = 92.7e6;
+    const double rel_err = std::abs(syy_D - ref_syy) / ref_syy;
+    const double tol = 0.05;
+    bool passed = !res.displacement.empty() && rel_err <= tol;
+    return case_result("static_nafems_le1_elliptic_membrane", "static", passed,
+                       "relative_sigma_yy_error_at_D", rel_err, 0.0, tol,
+                       "relative_to_NAFEMS_LE1");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
     if (id == "static_t10_cantilever_bending") return run_static_t10_cantilever_bending();
+    if (id == "static_nafems_le1_elliptic_membrane") return run_static_nafems_le1_elliptic_membrane();
     if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
     if (id == "thermal_q4_linear_gradient") return run_thermal_q4_linear_gradient();
     if (id == "static_reaction_balance") return run_static_reaction_balance();
@@ -673,6 +768,7 @@ inline json::Value run_all_benchmarks() {
     int passed = 0, failed = 0;
     for (const char* id : {"static_q4_patch_constant_strain",
                            "static_t10_cantilever_bending",
+                           "static_nafems_le1_elliptic_membrane",
                            "modal_q4_slender_cantilever",
                            "thermal_q4_linear_gradient",
                            "static_reaction_balance",

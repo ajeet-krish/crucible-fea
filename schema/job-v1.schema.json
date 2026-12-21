@@ -100,7 +100,8 @@
         "jacobi",
         "ssor",
         "ic0",
-        "block"
+        "block",
+        "amg"
       ],
       "default": "jacobi"
     },

@@ -629,8 +629,9 @@ inline Job load_job(const std::string& job_path) {
     else if (prec_s == "ssor") j.prec = preconditioners::PreconditionerType::SSOR;
     else if (prec_s == "ic0") j.prec = preconditioners::PreconditionerType::IC0;
     else if (prec_s == "block") j.prec = preconditioners::PreconditionerType::BLOCK_JACOBI;
+    else if (prec_s == "amg") j.prec = preconditioners::PreconditionerType::AMG;
     else fail(3, "schema_error", "job.preconditioner", "unknown preconditioner '" + prec_s + "'",
-              allowed_hint({"jacobi", "ssor", "ic0", "block"}));
+              allowed_hint({"jacobi", "ssor", "ic0", "block", "amg"}));
 
     j.cg_max_iter = static_cast<int>(opt_int(root, "cg_max_iter", "job", 10000));
     if (j.cg_max_iter <= 0)
