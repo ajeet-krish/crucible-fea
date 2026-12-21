@@ -87,6 +87,10 @@ python3 scripts/run_capstone_cht_fsi.py --mode all \
 | **CHT + Thermoelasticity** (`vortex cht` -> `crucible thermoelastic`) | `htc_w_m2k`, `t_ref_k`, `temperature_k`, `heat_flux_w_m2` | `verified` (exit `0`) | `min_temperature_k`: `352.76 K`, `max_temperature_k`: `353.15 K`, `max_displacement_m`: `7.89e-5 m`, `max_von_mises_pa`: `180.38 MPa` |
 | **One-Way FSI** (`vortex steady` -> `crucible static`) | `pressure_pa`, `traction_pa` (mapped within `15 mm`) | `verified` (exit `0`) | `max_displacement_m`: `2.56e-15 m`, `max_von_mises_pa`: `4.57e-3 Pa` |
 
+![End-to-End CHT and Thermoelasticity Demo](docs/assets/capstone_cht_thermoelastic.png)
+
+![One-Way FSI Surface Exchange Demo](docs/assets/capstone_fsi_static.png)
+
 Or couple any pre-exported `fsi-cht-exchange-v1` bundle directly with `scripts/couple_fsi_cht.py`:
 
 ```sh
@@ -118,6 +122,8 @@ All 7 stable analysis families are backed by solver-owned mandatory checks (resi
 | `buckling_q4_euler_column` | `buckling` | `relative_critical_load_error` | `0.785%` | `10.0%` |
 | `plasticity_t10_uniaxial_yield` | `plasticity` | `max_eq_plastic_strain` | `0.01752` | `> 0` |
 | `contact_q4_rigid_stop` | `contact` | `max_penetration_m` | `2.49e-5 m` | `1e-4 m` |
+
+![CrucibleFEA Verification and Validation Benchmarks](docs/assets/crucible_vv_benchmarks.png)
 
 Additional measured checks:
 - **Test suite:** `147` Google Tests + `crucible_c_abi_smoke` pass (`100%`).
