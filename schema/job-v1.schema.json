@@ -44,7 +44,9 @@
         "modal",
         "thermal",
         "thermoelastic",
-        "buckling"
+        "buckling",
+        "plasticity",
+        "contact"
       ]
     },
     "material": {
@@ -139,6 +141,34 @@
       "minimum": 1,
       "maximum": 100,
       "default": 5
+    },
+    "load_steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 5
+    },
+    "max_nr_iter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 25
+    },
+    "nr_tol": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1e-6
+    },
+    "contact_penalty": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1e8
+    },
+    "contact_max_iter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 20
     },
     "boundary_conditions": {
       "type": "array",
@@ -255,7 +285,9 @@
                   "min_frequency_hz",
                   "max_frequency_hz",
                   "min_temperature_k",
-                  "max_temperature_k"
+                  "max_temperature_k",
+                  "max_eq_plastic_strain",
+                  "max_penetration_m"
                 ]
               },
               "op": {
@@ -316,6 +348,16 @@
           "type": "number",
           "minimum": 0,
           "description": "Specific heat, J/kgK."
+        },
+        "sigma_y": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Initial yield stress (Pa in SI, MPa in mm-t-s) for plasticity."
+        },
+        "hardening_h": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Isotropic linear hardening modulus (Pa in SI, MPa in mm-t-s)."
         }
       }
     },
@@ -372,8 +414,18 @@
             "temperature",
             "heat_flux",
             "surface_flux",
-            "convection"
+            "convection",
+            "contact_pair"
           ]
+        },
+        "master_nodes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "description": "Ordered node indices forming master surface segments for contact_pair."
         },
         "set": {
           "type": "string"

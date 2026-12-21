@@ -82,10 +82,12 @@ struct Material {
     double alpha = 0.0; // Thermal expansion coefficient (1/K)
     double k = 0.0;     // Thermal conductivity (W/mK)
     double cp = 0.0;    // Specific heat (J/kgK) - for future transient
+    double sigma_y = 250.0e6; // Yield stress (Pa) for J2 plasticity
+    double hardening_h = 0.0; // Isotropic linear hardening modulus (Pa)
 
     // Default: structural steel
     static Material steel() {
-        return { 200.0e9, 0.3, 7800.0, 0.01, 12.0e-6, 45.0, 480.0 };
+        return { 200.0e9, 0.3, 7800.0, 0.01, 12.0e-6, 45.0, 480.0, 250.0e6, 0.0 };
     }
 
     // Aluminum

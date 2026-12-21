@@ -4535,7 +4535,7 @@ TEST(CliContractTest, CapabilitiesIsCompactByDefaultWithSections) {
     EXPECT_TRUE(full.contains("tool_schemas"));
     EXPECT_TRUE(compact.contains("planned_analysis_ids"));
     EXPECT_FALSE(compact.at("planned_analysis_ids").items().empty());
-    EXPECT_EQ(compact.at("analyses").items().size(), 5u);
+    EXPECT_EQ(compact.at("analyses").items().size(), 7u);
     EXPECT_EQ(full.at("analyses").items().size(), registry::analyses().size());
     for (const auto& a : compact.at("analyses").items()) {
         EXPECT_TRUE(a.at("callable").as_bool());
@@ -4759,12 +4759,14 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_TRUE(packs.contains("vv-thermal-v1"));
     EXPECT_TRUE(packs.contains("vv-thermoelastic-v1"));
     EXPECT_TRUE(packs.contains("vv-buckling-v1"));
+    EXPECT_TRUE(packs.contains("vv-plasticity-v1"));
+    EXPECT_TRUE(packs.contains("vv-contact-v1"));
     EXPECT_TRUE(packs.at("vv-static-v2").at("scope").contains("elements"));
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 7);
-    EXPECT_EQ(res.at("passed").as_int(), 7);
+    EXPECT_EQ(res.at("total").as_int(), 9);
+    EXPECT_EQ(res.at("passed").as_int(), 9);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -5807,6 +5809,108 @@ TEST(BucklingContractTest, EulerColumnCliRunVerifies) {
     const double I = t * H * H * H / 12.0;
     const double pcr_exact = (pi * pi * 200e9 * I) / (4.0 * L * L);
     EXPECT_NEAR(pcr_fem, pcr_exact, 0.10 * pcr_exact);
+    fs::remove_all(dir);
+}
+
+TEST(PlasticityContractTest, T10LugYieldCliRunVerifies) {
+    namespace fs = std::filesystem;
+    std::string src = CRUCIBLE_SOURCE_DIR;
+    const fs::path dir = fs::temp_directory_path() / "crucible_plasticity_contract";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    const fs::path jp = dir / "job.json";
+    {
+        std::ofstream f(jp);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"name\": \"lug_plastic\",\n"
+          << "  \"mesh\": \"" << src << "/examples/meshes/lug_bracket.msh\",\n"
+          << "  \"units\": \"SI\",\n"
+          << "  \"analysis\": \"plasticity\",\n"
+          << "  \"load_steps\": 4,\n"
+          << "  \"max_nr_iter\": 25,\n"
+          << "  \"nr_tol\": 1e-6,\n"
+          << "  \"material\": {\"E\": 71.7e9, \"nu\": 0.33, \"rho\": 2810.0, \"thickness\": 0.016, \"sigma_y\": 100.0e6, \"hardening_h\": 5.0e9},\n"
+          << "  \"boundary_conditions\": [\n"
+          << "    {\"type\": \"constraint\", \"set\": \"fixed_base\"},\n"
+          << "    {\"type\": \"force\", \"set\": \"pin_bore\", \"components\": [0.0, -500.0, 0.0]}\n"
+          << "  ]\n"
+          << "}\n";
+    }
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = dir / "out";
+    auto [rc, out] = run_cli_job_capture(jp.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_EQ(r.at("vv_pack").as_string(), "vv-plasticity-v1");
+    EXPECT_GT(r.at("results").at("max_eq_plastic_strain").as_double(), 0.0);
+    fs::remove_all(dir);
+}
+
+TEST(ContactContractTest, Q4GapClosureCliRunVerifies) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "crucible_contact_contract";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    auto m = mesh::generate_structured_quad(1.0, 0.5, 4, 2);
+    for (auto& nd : m.nodes) nd.y += 0.001;
+    std::vector<int> left_nodes, top_nodes, bot_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) left_nodes.push_back(i);
+        if (std::abs(m.nodes[i].y - 0.501) < 1e-12) top_nodes.push_back(i);
+        if (std::abs(m.nodes[i].y - 0.001) < 1e-12) bot_nodes.push_back(i);
+    }
+    int m0 = static_cast<int>(m.nodes.size());
+    m.nodes.push_back({-0.5, 0.0, 0.0});
+    int m1 = static_cast<int>(m.nodes.size());
+    m.nodes.push_back({1.5, 0.0, 0.0});
+    postprocess::write_mesh_json((dir / "mesh.json").string(), m);
+
+    auto arr_str = [](const std::vector<int>& ids) {
+        std::string s = "[";
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) s += ",";
+            s += std::to_string(ids[i]);
+        }
+        return s + "]";
+    };
+
+    const fs::path jp = dir / "job.json";
+    {
+        std::ofstream f(jp);
+        f << "{\n"
+          << "  \"schema_version\": 1,\n"
+          << "  \"name\": \"q4_contact\",\n"
+          << "  \"mesh\": \"mesh.json\",\n"
+          << "  \"units\": \"SI\",\n"
+          << "  \"analysis\": \"contact\",\n"
+          << "  \"contact_penalty\": 1e10,\n"
+          << "  \"contact_max_iter\": 20,\n"
+          << "  \"material\": {\"E\": 200e9, \"nu\": 0.3, \"rho\": 7800.0, \"thickness\": 0.01},\n"
+          << "  \"boundary_conditions\": [\n"
+          << "    {\"type\": \"constraint\", \"nodes\": " << arr_str(left_nodes) << ", \"dofs\": [0]},\n"
+          << "    {\"type\": \"constraint\", \"nodes\": [" << m0 << "," << m1 << "]},\n"
+          << "    {\"type\": \"force\", \"nodes\": " << arr_str(top_nodes) << ", \"components\": [0.0, -200000.0]},\n"
+          << "    {\"type\": \"contact_pair\", \"nodes\": " << arr_str(bot_nodes) << ", \"master_nodes\": [" << m0 << "," << m1 << "]}\n"
+          << "  ]\n"
+          << "}\n";
+    }
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = dir / "out";
+    auto [rc, out] = run_cli_job_capture(jp.string(), ov, true);
+    ASSERT_EQ(rc, 0) << out;
+    json::Value r = json::Value::parse(out);
+    EXPECT_EQ(r.at("verdict").as_string(), "verified");
+    EXPECT_EQ(r.at("vv_pack").as_string(), "vv-contact-v1");
+    EXPECT_GT(r.at("results").at("active_contact_pairs").as_int(), 0);
+    EXPECT_LT(r.at("results").at("max_penetration_m").as_double(), 1e-4);
     fs::remove_all(dir);
 }
 

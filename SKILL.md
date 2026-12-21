@@ -28,7 +28,7 @@ Do not call solver drivers directly.
 - `run` refuses to overwrite unless `overwrite: true` or `--overwrite`.
 - Default jobs use the balanced profile: half the hardware threads, 4096 MB,
   600 s. Keep defaults unless the user asks otherwise.
-- Callable analyses are stable: `static`, `modal`, `thermal`, `thermoelastic`, `buckling`. Other families are
+- Callable analyses are stable: `static`, `modal`, `thermal`, `thermoelastic`, `buckling`, `plasticity`, `contact`. Other families are
   declared `planned` in `capabilities` and rejected with `not_supported`.
 - Modal jobs use direct or iterative shift-invert subspace iteration; `solver:
   cg` forces iterative preconditioned CG, `modal_shift_hz` is optional (default

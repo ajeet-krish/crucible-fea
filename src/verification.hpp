@@ -988,4 +988,131 @@ inline Bundle verify_buckling(const job::Job& j, const Mesh& m,
     return b;
 }
 
+inline Bundle verify_plasticity(const job::Job& j, const Mesh& m,
+                                const std::vector<double>& displacement,
+                                const std::vector<double>& elem_vm,
+                                const std::vector<double>& elem_ep,
+                                int total_nr_iters, bool converged,
+                                double nr_residual, double nr_tol,
+                                const ThresholdRequest& tr) {
+    Bundle b;
+    b.analysis = "plasticity";
+    b.vv_pack = "vv-plasticity-v1";
+    const double r_tol = requested_or_default(tr.has_residual, tr.residual, std::max(nr_tol * 10.0, 1e-5),
+                                              "job.verification.residual_tolerance");
+    bool finite_ok = std::isfinite(nr_residual);
+    long long nonfinite = finite_ok ? 0 : 1;
+    for (double v : displacement) if (!std::isfinite(v)) ++nonfinite;
+    for (double v : elem_vm) if (!std::isfinite(v)) ++nonfinite;
+    for (double v : elem_ep) if (!std::isfinite(v)) ++nonfinite;
+    if (nonfinite > 0) finite_ok = false;
+    add_common_checks(b, j, m, finite_ok, nonfinite);
+
+    Check sc = make_check(
+        "solver_convergence",
+        "Incremental Newton-Raphson plasticity solver converged",
+        "converged is true when every load step satisfies the Newton-Raphson equilibrium tolerance",
+        "total_nr_iterations", static_cast<double>(total_nr_iters),
+        static_cast<double>(j.load_steps * j.max_nr_iter), "<=", "iterations",
+        "Newton-Raphson failed to converge within max_nr_iter",
+        "Increase load_steps, max_nr_iter, or hardening_h, then rerun");
+    if (!converged) sc.status = "fail";
+    b.checks.push_back(sc);
+
+    Check lr = make_check(
+        "linear_residual",
+        "Final Newton-Raphson internal force residual is within tolerance",
+        "nr_residual = ||f_ext - f_int||_2 / ||f_ext||_2 at the final load step",
+        "nr_relative_residual", nr_residual, r_tol, "<=", "1",
+        "Internal stresses do not equilibrate external loads at the final step",
+        "Increase load_steps or max_nr_iter and rerun");
+    if (!std::isfinite(nr_residual) || nr_residual > r_tol) lr.status = "fail";
+    b.checks.push_back(lr);
+
+    long long bad_stress = 0;
+    for (size_t i = 0; i < elem_vm.size(); ++i) {
+        if (!std::isfinite(elem_vm[i]) || elem_vm[i] < -1e-6 ||
+            (i < elem_ep.size() && (!std::isfinite(elem_ep[i]) || elem_ep[i] < -1e-12))) {
+            ++bad_stress;
+        }
+    }
+    b.checks.push_back(make_check(
+        "stress_sanity",
+        "Recovered Von Mises stresses and plastic strains are non-negative and finite",
+        "invalid_stress_elements counts elements with negative or non-finite stress or plastic strain",
+        "invalid_stress_elements", static_cast<double>(bad_stress), 0.0, "==", "elements",
+        "Invalid stress or plastic strain state detected",
+        "Check material sigma_y, hardening_h, and mesh quality"));
+
+    b.not_checked = {
+        "large-strain geometric nonlinearity, kinematic hardening, or cyclic ratcheting",
+        "mesh convergence of peak plastic strain unless a separate study is run"
+    };
+    b.prohibited_conclusions = {
+        "Do not claim ductile rupture or fatigue life from small-strain J2 equivalent plastic strain alone.",
+        "Do not present results as verified when the verdict is failed."
+    };
+    b.finalize();
+    return b;
+}
+
+inline Bundle verify_contact(const job::Job& j, const Mesh& m,
+                             const std::vector<double>& displacement,
+                             int iterations, bool converged,
+                             double linear_res, double max_penetration,
+                             double penetration_tol, const ThresholdRequest& tr) {
+    Bundle b;
+    b.analysis = "contact";
+    b.vv_pack = "vv-contact-v1";
+    const double r_tol = requested_or_default(tr.has_residual, tr.residual, RESIDUAL_TOL_DIRECT,
+                                              "job.verification.residual_tolerance");
+    bool finite_ok = std::isfinite(linear_res) && std::isfinite(max_penetration);
+    long long nonfinite = finite_ok ? 0 : 1;
+    for (double v : displacement) if (!std::isfinite(v)) ++nonfinite;
+    if (nonfinite > 0) finite_ok = false;
+    add_common_checks(b, j, m, finite_ok, nonfinite);
+
+    Check sc = make_check(
+        "solver_convergence",
+        "Active-set contact iteration converged",
+        "converged is true when the active contact set stabilizes and displacement update vanishes",
+        "contact_iterations", static_cast<double>(iterations),
+        static_cast<double>(j.contact_max_iter), "<=", "iterations",
+        "Active-set contact loop did not stabilize",
+        "Increase contact_max_iter or adjust contact_penalty, then rerun");
+    if (!converged) sc.status = "fail";
+    b.checks.push_back(sc);
+
+    Check lr = make_check(
+        "linear_residual",
+        "Final contact-augmented linear system satisfies equilibrium",
+        "relative_residual = ||K_c u - f_c||_2 / ||f_c||_2",
+        "relative_residual", linear_res, r_tol, "<=", "1",
+        "Contact linear system residual exceeds tolerance",
+        "Check constraints, contact_penalty conditioning, and mesh quality");
+    if (!std::isfinite(linear_res) || linear_res > r_tol) lr.status = "fail";
+    b.checks.push_back(lr);
+
+    Check pb = make_check(
+        "penetration_bound",
+        "Residual slave penetration into master surface is within tolerance",
+        "max_penetration_m is the largest residual overlap across slave nodes after active-set convergence",
+        "max_penetration_m", max_penetration, penetration_tol, "<=", "m",
+        "Slave nodes penetrate the master surface beyond tolerance",
+        "Increase contact_penalty (for example 10x) and rerun");
+    if (!std::isfinite(max_penetration) || max_penetration > penetration_tol) pb.status = "fail";
+    b.checks.push_back(pb);
+
+    b.not_checked = {
+        "tangential Coulomb friction, large-sliding contact, or 3D surface-to-surface contact",
+        "mesh convergence of contact pressure unless a separate study is run"
+    };
+    b.prohibited_conclusions = {
+        "Do not infer frictional stick-slip behavior from frictionless normal contact.",
+        "Do not present results as verified when the verdict is failed."
+    };
+    b.finalize();
+    return b;
+}
+
 }  // namespace verify

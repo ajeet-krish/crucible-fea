@@ -154,6 +154,7 @@ inline const std::vector<std::string>& allowed_job_keys() {
         "material", "volume_materials", "plane", "integration", "bc", "solver",
         "solver_backend", "preconditioner", "cg_max_iter", "cg_tol", "modal_modes",
         "modal_shift_hz", "heat_source", "t_ref", "buckling_modes",
+        "load_steps", "max_nr_iter", "nr_tol", "contact_penalty", "contact_max_iter",
         "boundary_conditions", "resources", "output_dir", "overwrite",
         "vtk", "experimental", "verification", "acceptance_criteria"};
     return v;
@@ -161,13 +162,13 @@ inline const std::vector<std::string>& allowed_job_keys() {
 
 inline const std::vector<std::string>& allowed_material_keys() {
     static const std::vector<std::string> v = {
-        "E", "nu", "rho", "thickness", "alpha", "k", "cp"};
+        "E", "nu", "rho", "thickness", "alpha", "k", "cp", "sigma_y", "hardening_h"};
     return v;
 }
 
 inline const std::vector<std::string>& allowed_bc_keys() {
     static const std::vector<std::string> v = {
-        "type", "set", "nodes", "all", "dofs", "value", "components", "h", "T_inf"};
+        "type", "set", "nodes", "master_nodes", "all", "dofs", "value", "components", "h", "T_inf"};
     return v;
 }
 
@@ -275,6 +276,7 @@ struct BCSpec {
     std::string type;
     std::string set_name;
     std::vector<int> nodes;
+    std::vector<int> master_nodes;
     bool all = false;
     std::vector<int> dofs;
     bool has_dofs = false;
@@ -316,6 +318,11 @@ struct Job {
     double heat_source = 0.0;
     double t_ref = 293.15;
     int buckling_modes = 5;
+    int load_steps = 5;
+    int max_nr_iter = 25;
+    double nr_tol = 1e-6;
+    double contact_penalty = 1e8;
+    int contact_max_iter = 20;
     bool vtk = true;
     bool overwrite = false;
     bool experimental = false;
@@ -364,6 +371,8 @@ inline Material parse_material(const json::Value& obj, const std::string& field,
     if (obj.contains("alpha")) m.alpha = opt_number(obj, "alpha", field, m.alpha);
     if (obj.contains("k")) m.k = opt_number(obj, "k", field, m.k);
     if (obj.contains("cp")) m.cp = opt_number(obj, "cp", field, m.cp);
+    if (obj.contains("sigma_y")) m.sigma_y = opt_number(obj, "sigma_y", field, m.sigma_y);
+    if (obj.contains("hardening_h")) m.hardening_h = opt_number(obj, "hardening_h", field, m.hardening_h);
     return m;
 }
 
@@ -489,8 +498,11 @@ inline Job load_job(const std::string& job_path) {
         j.material.E = j.original_material.E * j.unit_stress_scale;
         j.material.rho = j.original_material.rho * j.unit_density_scale;
         j.material.t = j.original_material.t * j.unit_length_scale;
+        j.material.sigma_y = j.original_material.sigma_y * j.unit_stress_scale;
+        j.material.hardening_h = j.original_material.hardening_h * j.unit_stress_scale;
     }
-    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling") {
+    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling" ||
+        j.analysis == "plasticity" || j.analysis == "contact") {
         if (!mat->contains("E") || !mat->contains("nu")) {
             fail(3, "schema_error", "job.material",
                  "structural analyses require 'E' (Pa) and 'nu'",
@@ -502,6 +514,10 @@ inline Job load_job(const std::string& job_path) {
             fail(4, "validation_error", "job.material.nu", "nu must be between -1 and 0.5");
         if (j.material.rho <= 0.0)
             fail(4, "validation_error", "job.material.rho", "rho must be positive (kg/m3)");
+        if (j.analysis == "plasticity" && j.material.sigma_y <= 0.0)
+            fail(4, "validation_error", "job.material.sigma_y", "sigma_y must be positive (Pa)");
+        if (j.analysis == "plasticity" && j.material.hardening_h < 0.0)
+            fail(4, "validation_error", "job.material.hardening_h", "hardening_h must be >= 0");
     } else if (j.analysis == "thermal") {
         if (!mat->contains("k"))
             fail(3, "schema_error", "job.material", "thermal analysis requires 'k' (W/mK)");
@@ -628,6 +644,21 @@ inline Job load_job(const std::string& job_path) {
     j.buckling_modes = static_cast<int>(opt_int(root, "buckling_modes", "job", 5));
     if (j.buckling_modes <= 0 || j.buckling_modes > 100)
         fail(3, "schema_error", "job.buckling_modes", "buckling_modes must be in 1..100");
+    j.load_steps = static_cast<int>(opt_int(root, "load_steps", "job", 5));
+    if (j.load_steps <= 0 || j.load_steps > 200)
+        fail(3, "schema_error", "job.load_steps", "load_steps must be in 1..200");
+    j.max_nr_iter = static_cast<int>(opt_int(root, "max_nr_iter", "job", 25));
+    if (j.max_nr_iter <= 0 || j.max_nr_iter > 200)
+        fail(3, "schema_error", "job.max_nr_iter", "max_nr_iter must be in 1..200");
+    j.nr_tol = opt_number(root, "nr_tol", "job", 1e-6);
+    if (!std::isfinite(j.nr_tol) || j.nr_tol <= 0.0)
+        fail(3, "schema_error", "job.nr_tol", "nr_tol must be positive");
+    j.contact_penalty = opt_number(root, "contact_penalty", "job", 1e8);
+    if (!std::isfinite(j.contact_penalty) || j.contact_penalty <= 0.0)
+        fail(3, "schema_error", "job.contact_penalty", "contact_penalty must be positive");
+    j.contact_max_iter = static_cast<int>(opt_int(root, "contact_max_iter", "job", 20));
+    if (j.contact_max_iter <= 0 || j.contact_max_iter > 100)
+        fail(3, "schema_error", "job.contact_max_iter", "contact_max_iter must be in 1..100");
 
     j.vtk = opt_bool(root, "vtk", "job", true);
     j.overwrite = opt_bool(root, "overwrite", "job", false);
@@ -733,15 +764,26 @@ inline Job load_job(const std::string& job_path) {
             const int type_count = (spec.type == "constraint") + (spec.type == "force") +
                                    (spec.type == "pressure") + (spec.type == "traction") +
                                    (spec.type == "temperature") + (spec.type == "heat_flux") +
-                                   (spec.type == "surface_flux") + (spec.type == "convection");
+                                   (spec.type == "surface_flux") + (spec.type == "convection") +
+                                   (spec.type == "contact_pair");
             if (type_count == 0) {
                 fail(3, "schema_error", field + ".type",
                      "unknown boundary condition type '" + spec.type + "'",
                      allowed_hint({"constraint", "force", "pressure", "traction", "temperature",
-                                   "heat_flux", "surface_flux", "convection"}));
+                                   "heat_flux", "surface_flux", "convection", "contact_pair"}));
             }
             spec.set_name = opt_string(b, "set", field, "");
             spec.all = opt_bool(b, "all", field, false);
+            if (const json::Value* mn = b.find("master_nodes")) {
+                if (!mn->is_array() || mn->arr_val.size() < 2)
+                    fail(3, "schema_error", field + ".master_nodes", "master_nodes must be an array of at least 2 node indices");
+                for (size_t k = 0; k < mn->arr_val.size(); ++k) {
+                    const auto& item = mn->arr_val[k];
+                    if (!item.is_number())
+                        fail(3, "schema_error", field + ".master_nodes", "master_nodes entries must be integers");
+                    spec.master_nodes.push_back(static_cast<int>(item.as_int()));
+                }
+            }
             const json::Value* nv = b.find("nodes");
             if (nv) spec.nodes = int_array(*nv, field + ".nodes");
             int selectors = (!spec.set_name.empty()) + (!spec.nodes.empty()) + (spec.all ? 1 : 0);
@@ -1291,10 +1333,27 @@ inline void validate_job(const Job& j, const Mesh& m) {
                      "use a T10 tetrahedral mesh");
             }
         }
+    } else if (j.analysis == "plasticity") {
+        const long long other = static_cast<long long>(m.num_quads()) + m.num_quad8s() +
+                                m.num_tris() + m.num_bars() + m.num_hexes() + m.num_tets();
+        if (dim != 3 || m.num_tet10s() == 0 || other != 0) {
+            fail(4, "validation_error", "job.analysis",
+                 "plasticity analysis supports 3D T10 meshes only; found " + element_summary(m),
+                 "use a 3D T10 tetrahedral mesh");
+        }
+    } else if (j.analysis == "contact") {
+        const long long other = static_cast<long long>(m.num_quad8s()) + m.num_tris() +
+                                m.num_bars() + m.num_hexes() + m.num_tets() + m.num_tet10s();
+        if (dim != 2 || m.num_quads() == 0 || other != 0) {
+            fail(4, "validation_error", "job.analysis",
+                 "contact analysis supports 2D Q4 meshes only; found " + element_summary(m),
+                 "use a 2D Q4 quad mesh");
+        }
     }
 
     int constraint_count = 0;
     int load_count = 0;
+    int contact_pair_count = 0;
     int dirichlet_or_robin_count = 0;
     for (const auto& bc : j.bcs) {
         const std::string& t = bc.type;
@@ -1307,10 +1366,29 @@ inline void validate_job(const Job& j, const Mesh& m) {
                  "boundary condition '" + t + "' is not valid for thermal analysis",
                  allowed_hint({"temperature", "heat_flux", "surface_flux", "convection"}));
         }
-        if ((j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling") && !structural_ok) {
+        if ((j.analysis == "static" || j.analysis == "modal" || j.analysis == "buckling" ||
+             j.analysis == "plasticity") && !structural_ok) {
             fail(4, "validation_error", bc.field + ".type",
                  "boundary condition '" + t + "' is not valid for " + j.analysis + " analysis",
                  allowed_hint({"constraint", "force", "pressure", "traction"}));
+        }
+        if (j.analysis == "contact" && !structural_ok && t != "contact_pair") {
+            fail(4, "validation_error", bc.field + ".type",
+                 "boundary condition '" + t + "' is not valid for contact analysis",
+                 allowed_hint({"constraint", "force", "contact_pair"}));
+        }
+        if (t == "contact_pair") {
+            ++contact_pair_count;
+            if (bc.master_nodes.size() < 2) {
+                fail(4, "validation_error", bc.field + ".master_nodes",
+                     "contact_pair requires master_nodes with at least 2 ordered node indices");
+            }
+            for (int mn : bc.master_nodes) {
+                if (mn < 0 || mn >= m.num_nodes()) {
+                    fail(4, "validation_error", bc.field + ".master_nodes",
+                         "master node index out of range: " + std::to_string(mn));
+                }
+            }
         }
         if (j.analysis == "thermoelastic" && !structural_ok && !thermal_ok) {
             fail(4, "validation_error", bc.field + ".type",
@@ -1424,6 +1502,10 @@ inline void validate_job(const Job& j, const Mesh& m) {
             allowed_metrics = {"min_temperature_k", "max_temperature_k", "max_displacement_m", "max_von_mises_pa"};
         } else if (j.analysis == "buckling") {
             allowed_metrics = {"critical_load_factor"};
+        } else if (j.analysis == "plasticity") {
+            allowed_metrics = {"max_displacement_m", "max_von_mises_pa", "max_eq_plastic_strain"};
+        } else if (j.analysis == "contact") {
+            allowed_metrics = {"max_displacement_m", "max_von_mises_pa", "max_penetration_m"};
         } else {
             allowed_metrics = {"min_temperature_k", "max_temperature_k"};
         }
@@ -1438,16 +1520,22 @@ inline void validate_job(const Job& j, const Mesh& m) {
         }
     }
 
-    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "thermoelastic" || j.analysis == "buckling") {
+    if (j.analysis == "static" || j.analysis == "modal" || j.analysis == "thermoelastic" ||
+        j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact") {
         if (constraint_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",
                  j.analysis + " analysis requires at least one constraint",
                  "add {\"type\":\"constraint\",\"set\":\"...\"} or explicit nodes");
         }
-        if (j.analysis == "buckling" && load_count == 0) {
+        if ((j.analysis == "buckling" || j.analysis == "plasticity" || j.analysis == "contact") && load_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",
-                 "buckling analysis requires at least one structural load (force, pressure, or traction)",
-                 "add a compressive load boundary condition");
+                 j.analysis + " analysis requires at least one structural load",
+                 "add a force, pressure, or traction boundary condition");
+        }
+        if (j.analysis == "contact" && contact_pair_count == 0) {
+            fail(4, "validation_error", "job.boundary_conditions",
+                 "contact analysis requires at least one contact_pair boundary condition",
+                 "add {\"type\":\"contact_pair\",\"nodes\":[...],\"master_nodes\":[...]}");
         }
         if (j.analysis == "thermoelastic" && dirichlet_or_robin_count == 0) {
             fail(4, "validation_error", "job.boundary_conditions",

@@ -276,7 +276,10 @@ inline json::Value capabilities() {
 inline json::Value capabilities_compact() {
     registry::validate_registry();
     json::Value caps = registry::capabilities_json(has_eigen_backend(), runtime::hardware_threads(), true);
-    caps.set("vv_packs", vv::packs_json());
+    json::Value vp = vv::packs_json();
+    json::Value vp_ids = json::Value::array();
+    for (const auto& kv : vp.obj_val) vp_ids.push(json::Value::string(kv.first));
+    caps.set("vv_pack_ids", std::move(vp_ids));
     add_solver_plugins_json(caps);
     return caps;
 }
@@ -875,6 +878,21 @@ inline std::string fields_hash_buckling(const buckling::BucklingResult& bres) {
     hashutil::Sha256 h;
     h.update_doubles(bres.load_factors);
     for (const auto& ms : bres.mode_shapes) h.update_doubles(ms);
+    return "sha256:" + h.hex();
+}
+inline std::string fields_hash_plasticity(const plasticity::PlasticityResult& pres) {
+    hashutil::Sha256 h;
+    h.update_doubles(pres.displacement);
+    h.update_doubles(pres.elem_eq_plastic_strain);
+    h.update_doubles(pres.elem_von_mises);
+    return "sha256:" + h.hex();
+}
+inline std::string fields_hash_contact(const fea::ActiveSetContactResult& cres) {
+    hashutil::Sha256 h;
+    h.update_doubles(cres.displacement);
+    for (const auto& s : cres.stresses) {
+        for (double v : {s.sigma_xx, s.sigma_yy, s.sigma_xy, s.von_mises}) h.update_double(v);
+    }
     return "sha256:" + h.hex();
 }
 
@@ -1562,6 +1580,121 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
                                                             sres.displacement, sres.stresses));
                     }
+                } else if (j.analysis == "plasticity") {
+                    auto f_ext = fea::build_rhs(m);
+                    plasticity::PlasticityConfig pcfg;
+                    pcfg.load_steps = j.load_steps;
+                    pcfg.max_nr_iter = j.max_nr_iter;
+                    pcfg.tol = j.nr_tol;
+                    pcfg.elem_sigma_y0.assign(static_cast<size_t>(m.num_tet10s()), m.mat.sigma_y);
+                    pcfg.elem_hardening_H.assign(static_cast<size_t>(m.num_tet10s()), m.mat.hardening_h);
+                    for (int e = 0; e < m.num_tet10s(); ++e) {
+                        const auto& mat_e = m.material_for_element(e);
+                        pcfg.elem_sigma_y0[static_cast<size_t>(e)] = mat_e.sigma_y;
+                        pcfg.elem_hardening_H[static_cast<size_t>(e)] = mat_e.hardening_h;
+                    }
+                    auto pres = plasticity::solve_elastoplastic_t10(m, f_ext, pcfg);
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("newton_raphson_j2"));
+                    solver_obj.set("iterations", json::Value::number(pres.total_nr_iters));
+                    solver_obj.set("converged", json::Value::boolean(pres.converged));
+
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double s = 0.0;
+                        for (int d = 0; d < 3; ++d) {
+                            double v = pres.displacement[static_cast<size_t>(m.dof_index(i, d))];
+                            s += v * v;
+                        }
+                        max_disp = std::max(max_disp, std::sqrt(s));
+                    }
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(pres.max_von_mises));
+                    results.set("max_eq_plastic_strain", json::Value::number(pres.max_eq_plastic_strain));
+                    results.set("total_nr_iters", json::Value::number(pres.total_nr_iters));
+
+                    bundle = verify::verify_plasticity(j, m, pres.displacement, pres.elem_von_mises,
+                                                       pres.elem_eq_plastic_strain, pres.total_nr_iters,
+                                                       pres.converged, pres.final_residual, j.nr_tol, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_plasticity(pres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, pres.displacement);
+                        add_output("displacement.json");
+                        json::Value pjson = json::Value::object();
+                        pjson.set("converged", json::Value::boolean(pres.converged));
+                        pjson.set("total_nr_iters", json::Value::number(pres.total_nr_iters));
+                        pjson.set("max_eq_plastic_strain", json::Value::number(pres.max_eq_plastic_strain));
+                        pjson.set("max_von_mises_pa", json::Value::number(pres.max_von_mises));
+                        std::ofstream pf(temp_dir / "plasticity.json");
+                        pf << pjson.dump(true) << "\n";
+                        add_output("plasticity.json");
+                    }
+                } else if (j.analysis == "contact") {
+                    std::vector<int> slave_nodes;
+                    contact::ContactSurface master_surf;
+                    for (const auto& bc : j.bcs) {
+                        if (bc.type != "contact_pair") continue;
+                        auto s_ids = job::node_ids_for(j, m, bc);
+                        slave_nodes.insert(slave_nodes.end(), s_ids.begin(), s_ids.end());
+                        for (size_t k = 0; k + 1 < bc.master_nodes.size(); ++k) {
+                            master_surf.add_segment(bc.master_nodes[k], bc.master_nodes[k + 1]);
+                        }
+                    }
+                    fea::ActiveSetContactConfig ccfg;
+                    ccfg.penalty = j.contact_penalty;
+                    ccfg.max_iter = j.contact_max_iter;
+                    ccfg.integration = j.integration;
+                    auto cres = fea::solve_contact_active_set(m, slave_nodes, master_surf, ccfg);
+
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("active_set_penalty"));
+                    solver_obj.set("iterations", json::Value::number(cres.iterations));
+                    solver_obj.set("converged", json::Value::boolean(cres.converged));
+                    solver_obj.set("solve_time_ms", json::Value::number(cres.solve_time_ms));
+
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double dx = cres.displacement[static_cast<size_t>(m.dof_index(i, 0))];
+                        double dy = cres.displacement[static_cast<size_t>(m.dof_index(i, 1))];
+                        max_disp = std::max(max_disp, std::hypot(dx, dy));
+                    }
+                    double max_vm = 0.0;
+                    for (const auto& st : cres.stresses) max_vm = std::max(max_vm, st.von_mises);
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(max_vm));
+                    results.set("max_penetration_m", json::Value::number(cres.max_penetration));
+                    results.set("active_contact_pairs", json::Value::number(cres.active_pairs));
+
+                    bundle = verify::verify_contact(j, m, cres.displacement, cres.iterations, cres.converged,
+                                                    cres.linear_residual, cres.max_penetration,
+                                                    ccfg.penetration_tol, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_contact(cres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, cres.displacement);
+                        add_output("displacement.json");
+                        postprocess::write_stress_json((temp_dir / "stress.json").string(), m, cres.stresses);
+                        add_output("stress.json");
+                        json::Value cjson = json::Value::object();
+                        cjson.set("converged", json::Value::boolean(cres.converged));
+                        cjson.set("iterations", json::Value::number(cres.iterations));
+                        cjson.set("active_pairs", json::Value::number(cres.active_pairs));
+                        cjson.set("max_penetration_m", json::Value::number(cres.max_penetration));
+                        std::ofstream cf(temp_dir / "contact.json");
+                        cf << cjson.dump(true) << "\n";
+                        add_output("contact.json");
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            cres.displacement, cres.stresses));
+                    }
                 } else if (j.analysis == "buckling") {
                     fea::SolverConfig cfg = job::solver_config_for(j);
                     cfg.verbose = false;
@@ -1614,6 +1747,121 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                         add_output("buckling.json");
                         absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
                                                             sres.displacement, sres.stresses));
+                    }
+                } else if (j.analysis == "plasticity") {
+                    auto f_ext = fea::build_rhs(m);
+                    plasticity::PlasticityConfig pcfg;
+                    pcfg.load_steps = j.load_steps;
+                    pcfg.max_nr_iter = j.max_nr_iter;
+                    pcfg.tol = j.nr_tol;
+                    pcfg.elem_sigma_y0.assign(static_cast<size_t>(m.num_tet10s()), m.mat.sigma_y);
+                    pcfg.elem_hardening_H.assign(static_cast<size_t>(m.num_tet10s()), m.mat.hardening_h);
+                    for (int e = 0; e < m.num_tet10s(); ++e) {
+                        const auto& mat_e = m.material_for_element(e);
+                        pcfg.elem_sigma_y0[static_cast<size_t>(e)] = mat_e.sigma_y;
+                        pcfg.elem_hardening_H[static_cast<size_t>(e)] = mat_e.hardening_h;
+                    }
+                    auto pres = plasticity::solve_elastoplastic_t10(m, f_ext, pcfg);
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("newton_raphson_j2"));
+                    solver_obj.set("iterations", json::Value::number(pres.total_nr_iters));
+                    solver_obj.set("converged", json::Value::boolean(pres.converged));
+
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double s = 0.0;
+                        for (int d = 0; d < 3; ++d) {
+                            double v = pres.displacement[static_cast<size_t>(m.dof_index(i, d))];
+                            s += v * v;
+                        }
+                        max_disp = std::max(max_disp, std::sqrt(s));
+                    }
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(pres.max_von_mises));
+                    results.set("max_eq_plastic_strain", json::Value::number(pres.max_eq_plastic_strain));
+                    results.set("total_nr_iters", json::Value::number(pres.total_nr_iters));
+
+                    bundle = verify::verify_plasticity(j, m, pres.displacement, pres.elem_von_mises,
+                                                       pres.elem_eq_plastic_strain, pres.total_nr_iters,
+                                                       pres.converged, pres.final_residual, j.nr_tol, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_plasticity(pres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, pres.displacement);
+                        add_output("displacement.json");
+                        json::Value pjson = json::Value::object();
+                        pjson.set("converged", json::Value::boolean(pres.converged));
+                        pjson.set("total_nr_iters", json::Value::number(pres.total_nr_iters));
+                        pjson.set("max_eq_plastic_strain", json::Value::number(pres.max_eq_plastic_strain));
+                        pjson.set("max_von_mises_pa", json::Value::number(pres.max_von_mises));
+                        std::ofstream pf(temp_dir / "plasticity.json");
+                        pf << pjson.dump(true) << "\n";
+                        add_output("plasticity.json");
+                    }
+                } else if (j.analysis == "contact") {
+                    std::vector<int> slave_nodes;
+                    contact::ContactSurface master_surf;
+                    for (const auto& bc : j.bcs) {
+                        if (bc.type != "contact_pair") continue;
+                        auto s_ids = job::node_ids_for(j, m, bc);
+                        slave_nodes.insert(slave_nodes.end(), s_ids.begin(), s_ids.end());
+                        for (size_t k = 0; k + 1 < bc.master_nodes.size(); ++k) {
+                            master_surf.add_segment(bc.master_nodes[k], bc.master_nodes[k + 1]);
+                        }
+                    }
+                    fea::ActiveSetContactConfig ccfg;
+                    ccfg.penalty = j.contact_penalty;
+                    ccfg.max_iter = j.contact_max_iter;
+                    ccfg.integration = j.integration;
+                    auto cres = fea::solve_contact_active_set(m, slave_nodes, master_surf, ccfg);
+
+                    solver_obj.set("requested", json::Value::string(resources::solver_name(j.solver)));
+                    solver_obj.set("used", json::Value::string("active_set_penalty"));
+                    solver_obj.set("iterations", json::Value::number(cres.iterations));
+                    solver_obj.set("converged", json::Value::boolean(cres.converged));
+                    solver_obj.set("solve_time_ms", json::Value::number(cres.solve_time_ms));
+
+                    double max_disp = 0.0;
+                    for (int i = 0; i < m.num_nodes(); ++i) {
+                        double dx = cres.displacement[static_cast<size_t>(m.dof_index(i, 0))];
+                        double dy = cres.displacement[static_cast<size_t>(m.dof_index(i, 1))];
+                        max_disp = std::max(max_disp, std::hypot(dx, dy));
+                    }
+                    double max_vm = 0.0;
+                    for (const auto& st : cres.stresses) max_vm = std::max(max_vm, st.von_mises);
+                    results.set("max_displacement_m", json::Value::number(max_disp));
+                    results.set("max_von_mises_pa", json::Value::number(max_vm));
+                    results.set("max_penetration_m", json::Value::number(cres.max_penetration));
+                    results.set("active_contact_pairs", json::Value::number(cres.active_pairs));
+
+                    bundle = verify::verify_contact(j, m, cres.displacement, cres.iterations, cres.converged,
+                                                    cres.linear_residual, cres.max_penetration,
+                                                    ccfg.penetration_tol, tr);
+                    bundle.maturity = maturity;
+                    bundle.finalize();
+                    bundle_ready = true;
+                    fields_hash = fields_hash_contact(cres);
+                    if (bundle.verdict != "failed") {
+                        postprocess::write_mesh_json((temp_dir / "mesh.json").string(), m);
+                        add_output("mesh.json");
+                        postprocess::write_displacement_json((temp_dir / "displacement.json").string(), m, cres.displacement);
+                        add_output("displacement.json");
+                        postprocess::write_stress_json((temp_dir / "stress.json").string(), m, cres.stresses);
+                        add_output("stress.json");
+                        json::Value cjson = json::Value::object();
+                        cjson.set("converged", json::Value::boolean(cres.converged));
+                        cjson.set("iterations", json::Value::number(cres.iterations));
+                        cjson.set("active_pairs", json::Value::number(cres.active_pairs));
+                        cjson.set("max_penetration_m", json::Value::number(cres.max_penetration));
+                        std::ofstream cf(temp_dir / "contact.json");
+                        cf << cjson.dump(true) << "\n";
+                        add_output("contact.json");
+                        absorb_plots(plots::generate_static(temp_dir.string(), j.name, j, m,
+                                                            cres.displacement, cres.stresses));
                     }
                 }
             } catch (const runtime::Interrupted& e) {

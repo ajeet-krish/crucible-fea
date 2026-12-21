@@ -150,6 +150,7 @@ struct PlasticityResult {
     double max_eq_plastic_strain = 0.0;
     double max_von_mises = 0.0;
     int total_nr_iters = 0;
+    double final_residual = 0.0;
     bool converged = false;
 };
 
@@ -355,8 +356,9 @@ inline PlasticityResult solve_elastoplastic_t10(
             }
             r_norm = std::sqrt(r_norm);
             f_norm = std::max(std::sqrt(f_norm), 1.0);
+            result.final_residual = r_norm / f_norm;
 
-            if (it > 0 && r_norm / f_norm < cfg.tol) {
+            if (it > 0 && result.final_residual < cfg.tol) {
                 step_conv = true;
                 break;
             }

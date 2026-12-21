@@ -96,6 +96,20 @@ inline const std::vector<std::string>& buckling_checks() {
     };
     return v;
 }
+inline const std::vector<std::string>& plasticity_checks() {
+    static const std::vector<std::string> v = {
+        "boundary_resolution", "mesh_validity", "finite_values",
+        "solver_convergence", "linear_residual", "stress_sanity"
+    };
+    return v;
+}
+inline const std::vector<std::string>& contact_checks() {
+    static const std::vector<std::string> v = {
+        "boundary_resolution", "mesh_validity", "finite_values",
+        "solver_convergence", "linear_residual", "penetration_bound"
+    };
+    return v;
+}
 
 inline const std::vector<std::string>& static_plots() {
     static const std::vector<std::string> v = {
@@ -142,13 +156,19 @@ inline const std::vector<AnalysisCapability>& analyses() {
          {"mesh_view", "boundary_loads", "deformed_shape"},
          {"critical_load_factor", "load_factors"},
          explanation_sections(), ""},
+        {"plasticity", "3D T10 J2 elastoplasticity with linear isotropic hardening", "stable", true, false,
+         "vv-plasticity-v1", plasticity_checks(),
+         {"mesh_view", "deformed_shape", "stress_von_mises", "boundary_loads"},
+         {"max_displacement_m", "max_von_mises_pa", "max_eq_plastic_strain"},
+         explanation_sections(), ""},
+        {"contact", "2D Q4 active-set frictionless penalty contact", "stable", true, false,
+         "vv-contact-v1", contact_checks(),
+         {"mesh_view", "deformed_shape", "stress_von_mises", "boundary_loads"},
+         {"max_displacement_m", "max_von_mises_pa", "max_penetration_m", "active_contact_pairs"},
+         explanation_sections(), ""},
         {"dynamics_transient", "Newmark-beta transient dynamics", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"nonlinear", "Geometric and material nonlinear analysis", "planned", false, false, "",
-         {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
-        {"contact", "Penalty contact analysis", "planned", false, false, "",
-         {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
-        {"plasticity", "J2 elasto-plasticity", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},
         {"adaptive_refinement", "ZZ error estimation and adaptive h-refinement", "planned", false, false, "",
          {}, {}, {}, {}, "not exposed through the job contract; use a project driver"},

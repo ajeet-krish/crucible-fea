@@ -6,6 +6,7 @@
 #include "dynamics.hpp"
 #include "thermal.hpp"
 #include "buckling.hpp"
+#include "plasticity.hpp"
 #include "mesh.hpp"
 #include "hash.hpp"
 #include <algorithm>
@@ -43,6 +44,14 @@ inline const std::vector<std::string>& thermoelastic_benchmark_ids() {
 }
 inline const std::vector<std::string>& buckling_benchmark_ids() {
     static const std::vector<std::string> v = {"buckling_q4_euler_column"};
+    return v;
+}
+inline const std::vector<std::string>& plasticity_benchmark_ids() {
+    static const std::vector<std::string> v = {"plasticity_t10_uniaxial_yield"};
+    return v;
+}
+inline const std::vector<std::string>& contact_benchmark_ids() {
+    static const std::vector<std::string> v = {"contact_q4_rigid_stop"};
     return v;
 }
 
@@ -116,6 +125,24 @@ inline json::Value pack_scope(const std::string& pack) {
         s.set("limits", string_array_json({"linearized bifurcation buckling", "no geometric imperfections or post-buckling"}));
         return s;
     }
+    if (pack == "vv-plasticity-v1") {
+        s.set("analysis", json::Value::string("plasticity"));
+        s.set("elements", string_array_json({"T10 (3D)"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force", "pressure", "traction"}));
+        s.set("checks", string_array_json(registry::plasticity_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("limits", string_array_json({"small-strain J2 isotropic hardening"}));
+        return s;
+    }
+    if (pack == "vv-contact-v1") {
+        s.set("analysis", json::Value::string("contact"));
+        s.set("elements", string_array_json({"Q4 (2D)"}));
+        s.set("boundary_conditions", string_array_json({"constraint", "force", "contact_pair"}));
+        s.set("checks", string_array_json(registry::contact_checks()));
+        s.set("units", json::Value::string("SI"));
+        s.set("limits", string_array_json({"2D frictionless node-to-surface penalty contact"}));
+        return s;
+    }
     return json::Value::null();
 }
 
@@ -128,6 +155,8 @@ inline json::Value packs_json() {
         {"vv-thermal-v1", "thermal", &thermal_benchmark_ids()},
         {"vv-thermoelastic-v1", "thermoelastic", &thermoelastic_benchmark_ids()},
         {"vv-buckling-v1", "buckling", &buckling_benchmark_ids()},
+        {"vv-plasticity-v1", "plasticity", &plasticity_benchmark_ids()},
+        {"vv-contact-v1", "contact", &contact_benchmark_ids()},
     };
     for (const auto& p : packs) {
         json::Value o = json::Value::object();
@@ -145,6 +174,8 @@ inline const std::vector<std::string>& benchmarks_for_pack(const std::string& pa
     if (pack == "vv-thermal-v1") return thermal_benchmark_ids();
     if (pack == "vv-thermoelastic-v1") return thermoelastic_benchmark_ids();
     if (pack == "vv-buckling-v1") return buckling_benchmark_ids();
+    if (pack == "vv-plasticity-v1") return plasticity_benchmark_ids();
+    if (pack == "vv-contact-v1") return contact_benchmark_ids();
     static const std::vector<std::string> empty;
     return empty;
 }
@@ -414,6 +445,107 @@ inline json::Value run_buckling_q4_euler_column() {
                        "relative_critical_load_error", rel_err, 0.0, 0.10, "relative_to_Euler");
 }
 
+inline json::Value run_plasticity_t10_uniaxial_yield() {
+    Mesh m;
+    m.dim = 3;
+    m.mat = Material::steel();
+    m.mat.E = 200.0e9;
+    m.mat.nu = 0.3;
+    m.mat.sigma_y = 250.0e6;
+    m.mat.hardening_h = 10.0e9;
+    // Unit cube split into 5 T4s converted to T10
+    const double coords[8][3] = {
+        {0,0,0}, {1,0,0}, {1,1,0}, {0,1,0},
+        {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}
+    };
+    for (int i = 0; i < 8; ++i) m.nodes.push_back({coords[i][0], coords[i][1], coords[i][2]});
+    const int tets[5][4] = {
+        {0,1,3,4}, {1,2,3,6}, {1,4,5,6}, {3,4,6,7}, {1,3,4,6}
+    };
+    std::map<std::pair<int,int>, int> edge_mid;
+    auto get_mid = [&](int a, int b) -> int {
+        auto key = std::make_pair(std::min(a, b), std::max(a, b));
+        auto it = edge_mid.find(key);
+        if (it != edge_mid.end()) return it->second;
+        int id = static_cast<int>(m.nodes.size());
+        m.nodes.push_back({0.5*(m.nodes[a].x+m.nodes[b].x), 0.5*(m.nodes[a].y+m.nodes[b].y), 0.5*(m.nodes[a].z+m.nodes[b].z)});
+        edge_mid[key] = id;
+        return id;
+    };
+    for (int e = 0; e < 5; ++e) {
+        std::array<int, 10> t10{};
+        for (int i = 0; i < 4; ++i) t10[i] = tets[e][i];
+        t10[4] = get_mid(t10[0], t10[1]);
+        t10[5] = get_mid(t10[1], t10[2]);
+        t10[6] = get_mid(t10[2], t10[0]);
+        t10[7] = get_mid(t10[0], t10[3]);
+        t10[8] = get_mid(t10[1], t10[3]);
+        t10[9] = get_mid(t10[2], t10[3]);
+        m.tet10_elements.push_back(t10);
+    }
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) m.dirichlet.push_back({i, 0, 0.0});
+        if (std::abs(m.nodes[i].y) < 1e-12) m.dirichlet.push_back({i, 1, 0.0});
+        if (std::abs(m.nodes[i].z) < 1e-12) m.dirichlet.push_back({i, 2, 0.0});
+    }
+    std::vector<double> f_ext(static_cast<size_t>(m.num_dofs()), 0.0);
+    std::vector<int> top_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].z - 1.0) < 1e-12) top_nodes.push_back(i);
+    }
+    const double total_fz = 320.0e6; // exceeds 250 MPa yield on 1 m^2 face
+    for (int nid : top_nodes) f_ext[static_cast<size_t>(m.dof_index(nid, 2))] = total_fz / static_cast<double>(top_nodes.size());
+    plasticity::PlasticityConfig pcfg;
+    pcfg.load_steps = 5;
+    pcfg.max_nr_iter = 25;
+    pcfg.tol = 1e-6;
+    pcfg.elem_sigma_y0.assign(m.tet10_elements.size(), m.mat.sigma_y);
+    pcfg.elem_hardening_H.assign(m.tet10_elements.size(), m.mat.hardening_h);
+    auto pres = plasticity::solve_elastoplastic_t10(m, f_ext, pcfg);
+    bool passed = pres.converged && pres.max_eq_plastic_strain > 0.0 && pres.max_von_mises >= m.mat.sigma_y;
+    return case_result("plasticity_t10_uniaxial_yield", "plasticity", passed,
+                       "max_eq_plastic_strain", pres.max_eq_plastic_strain, 0.0, 1.0, "positive_yield");
+}
+
+inline json::Value run_contact_q4_rigid_stop() {
+    auto m = mesh::generate_structured_quad(1.0, 0.5, 4, 2);
+    m.mat = Material::steel();
+    m.mat.t = 0.01;
+    m.plane = PlaneType::STRESS;
+    // Shift block up by +0.001 m so bottom starts above y=0 stop
+    for (auto& nd : m.nodes) nd.y += 0.001;
+    // Fix top x at x=0 to prevent rigid x-drift
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) m.dirichlet.push_back({i, 0, 0.0});
+    }
+    // Push top edge downward
+    std::vector<int> top_nodes, bot_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].y - 0.501) < 1e-12) top_nodes.push_back(i);
+        if (std::abs(m.nodes[i].y - 0.001) < 1e-12) bot_nodes.push_back(i);
+    }
+    for (int nid : top_nodes) m.neumann.push_back({nid, 1, -1.0e6 / static_cast<double>(top_nodes.size())});
+    // Rigid stop at y=0 (node indices appended after block nodes, fixed in x and y)
+    int m0 = static_cast<int>(m.nodes.size());
+    m.nodes.push_back({-0.5, 0.0, 0.0});
+    int m1 = static_cast<int>(m.nodes.size());
+    m.nodes.push_back({1.5, 0.0, 0.0});
+    m.dirichlet.push_back({m0, 0, 0.0});
+    m.dirichlet.push_back({m0, 1, 0.0});
+    m.dirichlet.push_back({m1, 0, 0.0});
+    m.dirichlet.push_back({m1, 1, 0.0});
+    contact::ContactSurface master;
+    master.add_segment(m0, m1);
+    fea::ActiveSetContactConfig ccfg;
+    ccfg.penalty = 1e10;
+    ccfg.max_iter = 20;
+    ccfg.penetration_tol = 1e-4;
+    auto cres = fea::solve_contact_active_set(m, bot_nodes, master, ccfg);
+    bool passed = cres.converged && cres.active_pairs > 0 && cres.max_penetration <= ccfg.penetration_tol;
+    return case_result("contact_q4_rigid_stop", "contact", passed,
+                       "max_penetration_m", cres.max_penetration, 0.0, ccfg.penetration_tol, "m");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
     if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
@@ -422,6 +554,8 @@ inline json::Value run_benchmark(const std::string& id) {
     if (id == "convergence_gci_synthetic") return run_convergence_gci_synthetic();
     if (id == "thermoelastic_q4_constrained_bar") return run_thermoelastic_q4_constrained_bar();
     if (id == "buckling_q4_euler_column") return run_buckling_q4_euler_column();
+    if (id == "plasticity_t10_uniaxial_yield") return run_plasticity_t10_uniaxial_yield();
+    if (id == "contact_q4_rigid_stop") return run_contact_q4_rigid_stop();
     json::Value o = json::Value::object();
     o.set("id", json::Value::string(id));
     o.set("passed", json::Value::boolean(false));
@@ -438,7 +572,9 @@ inline json::Value run_all_benchmarks() {
                            "static_reaction_balance",
                            "convergence_gci_synthetic",
                            "thermoelastic_q4_constrained_bar",
-                           "buckling_q4_euler_column"}) {
+                           "buckling_q4_euler_column",
+                           "plasticity_t10_uniaxial_yield",
+                           "contact_q4_rigid_stop"}) {
         json::Value c = run_benchmark(id);
         if (c.contains("passed") && c.at("passed").is_bool() && c.at("passed").as_bool()) ++passed;
         else ++failed;

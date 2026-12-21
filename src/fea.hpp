@@ -938,6 +938,185 @@ inline ContactSolveResult solve_with_contact(
     return { base, 1, max_penetration };
 }
 
+struct ActiveSetContactConfig {
+    double penalty = 1e8;
+    int max_iter = 20;
+    double penetration_tol = 1e-4;
+    IntegrationType integration = IntegrationType::FULL;
+};
+
+struct ActiveSetContactResult {
+    std::vector<double> displacement;
+    std::vector<postprocess::ElementStress> stresses;
+    int iterations = 0;
+    bool converged = false;
+    int active_pairs = 0;
+    double max_penetration = 0.0;
+    double linear_residual = 0.0;
+    double solve_time_ms = 0.0;
+};
+
+// ------------------------------------------------------------------
+// 2D Active-Set Frictionless Penalty Contact Solver (exact Dirichlet elimination)
+// ------------------------------------------------------------------
+inline ActiveSetContactResult solve_contact_active_set(
+    const Mesh& m,
+    const std::vector<int>& slave_nodes,
+    const contact::ContactSurface& master,
+    const ActiveSetContactConfig& cfg) {
+
+    auto t0 = std::chrono::high_resolution_clock::now();
+    const int ndof = m.num_dofs();
+    auto K_base = assemble(m, cfg.integration);
+    auto f_base = build_rhs(m);
+
+    std::vector<bool> is_fixed(static_cast<size_t>(ndof), false);
+    std::vector<double> fixed_val(static_cast<size_t>(ndof), 0.0);
+    for (const auto& bc : m.dirichlet) {
+        int dof = m.dof_index(bc.node, bc.dof);
+        if (dof >= 0 && dof < ndof) {
+            is_fixed[static_cast<size_t>(dof)] = true;
+            fixed_val[static_cast<size_t>(dof)] = bc.value;
+        }
+    }
+
+    std::vector<double> u(static_cast<size_t>(ndof), 0.0);
+    std::vector<bool> prev_active(slave_nodes.size(), false);
+    ActiveSetContactResult out;
+
+    for (int iter = 0; iter < cfg.max_iter; ++iter) {
+        out.iterations = iter + 1;
+        std::vector<Node> def_nodes = m.nodes;
+        for (int i = 0; i < m.num_nodes(); ++i) {
+            def_nodes[i].x += u[m.dof_index(i, 0)];
+            def_nodes[i].y += u[m.dof_index(i, 1)];
+        }
+
+        COOMatrix K_coo = K_base;
+        std::vector<double> f = f_base;
+        std::vector<bool> cur_active(slave_nodes.size(), false);
+        int active_cnt = 0;
+
+        for (size_t s_idx = 0; s_idx < slave_nodes.size(); ++s_idx) {
+            int sn = slave_nodes[s_idx];
+            if (sn < 0 || sn >= m.num_nodes()) continue;
+            double gap_cur = 0.0, nx = 0.0, ny = 0.0, xi = 0.0;
+            int seg = contact::find_nearest_segment(sn, def_nodes, master, gap_cur, nx, ny, xi);
+            if (seg >= 0 && gap_cur < 0.0) {
+                cur_active[s_idx] = true;
+                ++active_cnt;
+                double gap0 = 0.0, nx0 = 0.0, ny0 = 0.0, xi0 = 0.0;
+                contact::compute_gap(
+                    m.nodes[sn].x, m.nodes[sn].y,
+                    m.nodes[master.segments[seg].node0].x, m.nodes[master.segments[seg].node0].y,
+                    m.nodes[master.segments[seg].node1].x, m.nodes[master.segments[seg].node1].y,
+                    nx0, ny0, xi0);
+                gap0 = contact::compute_gap(
+                    m.nodes[sn].x, m.nodes[sn].y,
+                    m.nodes[master.segments[seg].node0].x, m.nodes[master.segments[seg].node0].y,
+                    m.nodes[master.segments[seg].node1].x, m.nodes[master.segments[seg].node1].y,
+                    nx0, ny0, xi0);
+                int dx = m.dof_index(sn, 0);
+                int dy = m.dof_index(sn, 1);
+                K_coo.add(dx, dx, cfg.penalty * nx * nx);
+                K_coo.add(dx, dy, cfg.penalty * nx * ny);
+                K_coo.add(dy, dx, cfg.penalty * ny * nx);
+                K_coo.add(dy, dy, cfg.penalty * ny * ny);
+                f[dx] += -cfg.penalty * gap0 * nx;
+                f[dy] += -cfg.penalty * gap0 * ny;
+            }
+        }
+        out.active_pairs = active_cnt;
+        if (active_cnt == 0) {
+            const double k_stab = std::max(1.0, 1e-6 * m.mat.E * m.mat.t);
+            for (int sn : slave_nodes) {
+                if (sn < 0 || sn >= m.num_nodes()) continue;
+                int dy = m.dof_index(sn, 1);
+                if (!is_fixed[static_cast<size_t>(dy)]) K_coo.add(dy, dy, k_stab);
+            }
+        }
+        for (int i = 0; i < ndof; ++i) {
+            if (is_fixed[static_cast<size_t>(i)]) K_coo.add(i, i, 1.0);
+        }
+
+        CSRMatrix K_sys = K_coo.to_csr();
+        for (int i = 0; i < ndof; ++i) {
+            if (is_fixed[static_cast<size_t>(i)]) {
+                for (int k = K_sys.row_ptr[i]; k < K_sys.row_ptr[i + 1]; ++k) {
+                    K_sys.values[k] = (K_sys.col_ind[k] == i) ? 1.0 : 0.0;
+                }
+                f[i] = fixed_val[static_cast<size_t>(i)];
+            } else {
+                for (int k = K_sys.row_ptr[i]; k < K_sys.row_ptr[i + 1]; ++k) {
+                    int c = K_sys.col_ind[k];
+                    if (is_fixed[static_cast<size_t>(c)]) {
+                        f[i] -= K_sys.values[k] * fixed_val[static_cast<size_t>(c)];
+                        K_sys.values[k] = 0.0;
+                    }
+                }
+            }
+        }
+
+        std::vector<double> u_new;
+        if (has_eigen_backend()) {
+            EigenLDLTFactor fac;
+            fac.factor(K_sys);
+            u_new = fac.solve(f);
+        } else {
+            auto Kd = DenseMatrix::from_csr(K_sys);
+            CholeskySolver chol;
+            chol.factor(Kd);
+            u_new = chol.solve(f);
+        }
+
+        double du2 = 0.0, u2 = 0.0;
+        for (int i = 0; i < ndof; ++i) {
+            double d = u_new[i] - u[i];
+            du2 += d * d;
+            u2 += u_new[i] * u_new[i];
+        }
+        u = std::move(u_new);
+
+        auto Ku = K_sys * u;
+        double r2 = 0.0, f2 = 0.0;
+        for (int i = 0; i < ndof; ++i) {
+            double r = Ku[i] - f[i];
+            r2 += r * r;
+            f2 += f[i] * f[i];
+        }
+        out.linear_residual = std::sqrt(r2) / std::max(std::sqrt(f2), 1e-300);
+
+        const double rel_du = std::sqrt(du2) / std::max(std::sqrt(u2), 1e-12);
+        if (iter >= 1 && cur_active == prev_active && rel_du < 1e-8) {
+            out.converged = true;
+            break;
+        }
+        prev_active = std::move(cur_active);
+    }
+
+    // Final penetration evaluation on deformed coordinates
+    double max_pen = 0.0;
+    std::vector<Node> final_nodes = m.nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        final_nodes[i].x += u[m.dof_index(i, 0)];
+        final_nodes[i].y += u[m.dof_index(i, 1)];
+    }
+    for (int sn : slave_nodes) {
+        if (sn < 0 || sn >= m.num_nodes()) continue;
+        double gap = 0.0, nx = 0.0, ny = 0.0, xi = 0.0;
+        int seg = contact::find_nearest_segment(sn, final_nodes, master, gap, nx, ny, xi);
+        if (seg >= 0 && gap < 0.0) {
+            max_pen = std::max(max_pen, std::abs(gap));
+        }
+    }
+    out.max_penetration = max_pen;
+    out.stresses = postprocess::compute_all_stresses(m, u);
+    out.displacement = std::move(u);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    out.solve_time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return out;
+}
+
 // ------------------------------------------------------------------
 // Energy balance check: 0.5 * u^T * K * u == 0.5 * u^T * f
 // ------------------------------------------------------------------

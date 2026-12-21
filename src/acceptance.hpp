@@ -16,6 +16,8 @@ inline const char* metric_unit(const std::string& metric) {
     if (metric == "min_frequency_hz" || metric == "max_frequency_hz") return "Hz";
     if (metric == "min_temperature_k" || metric == "max_temperature_k") return "K";
     if (metric == "critical_load_factor") return "1";
+    if (metric == "max_eq_plastic_strain") return "1";
+    if (metric == "max_penetration_m") return "m";
     return "";
 }
 
