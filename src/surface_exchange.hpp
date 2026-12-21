@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,53 @@
 
 namespace surface_exchange {
 
+struct SpatialGrid {
+    bool enabled = false;
+    double h = 1.0;
+    double inv_h = 1.0;
+    std::unordered_map<uint64_t, std::vector<size_t>> buckets;
+
+    static uint64_t pack_key(int64_t ix, int64_t iy, int64_t iz) {
+        const uint64_t ux = static_cast<uint64_t>(ix + (1LL << 20)) & 0x1FFFFFULL;
+        const uint64_t uy = static_cast<uint64_t>(iy + (1LL << 20)) & 0x1FFFFFULL;
+        const uint64_t uz = static_cast<uint64_t>(iz + (1LL << 20)) & 0x1FFFFFULL;
+        return (ux << 42) | (uy << 21) | uz;
+    }
+
+    std::array<int64_t, 3> cell_of(double x, double y, double z) const {
+        return {
+            static_cast<int64_t>(std::floor(x * inv_h)),
+            static_cast<int64_t>(std::floor(y * inv_h)),
+            static_cast<int64_t>(std::floor(z * inv_h))
+        };
+    }
+
+    void build(const std::vector<std::array<double, 3>>& pts) {
+        buckets.clear();
+        enabled = false;
+        if (pts.size() <= 64) return;
+        std::array<double, 3> pmin = pts[0], pmax = pts[0];
+        for (const auto& p : pts) {
+            for (int d = 0; d < 3; ++d) {
+                if (p[d] < pmin[d]) pmin[d] = p[d];
+                if (p[d] > pmax[d]) pmax[d] = p[d];
+            }
+        }
+        const double dx = pmax[0] - pmin[0];
+        const double dy = pmax[1] - pmin[1];
+        const double dz = pmax[2] - pmin[2];
+        const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+        h = std::max(diag / std::cbrt(static_cast<double>(pts.size())), 1e-6);
+        inv_h = 1.0 / h;
+        buckets.reserve(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            auto c = cell_of(pts[i][0], pts[i][1], pts[i][2]);
+            buckets[pack_key(c[0], c[1], c[2])].push_back(i);
+        }
+        enabled = true;
+    }
+};
+
 struct ExchangeBundle {
     std::string path;
     std::string source_solver;
@@ -30,6 +79,7 @@ struct ExchangeBundle {
     std::string computed_hash;
     int dimension = 3;
     std::vector<std::array<double, 3>> points;
+    SpatialGrid grid;
     std::vector<double> pressure_pa;
     std::vector<std::array<double, 3>> traction_pa;
     std::vector<double> temperature_k;
@@ -228,6 +278,7 @@ inline ExchangeBundle load_bundle(const std::string& path) {
     hashutil::Sha256 h;
     h.update(raw);
     b.computed_hash = h.hex();
+    b.grid.build(b.points);
     return b;
 }
 
@@ -238,6 +289,42 @@ inline std::vector<std::pair<double, size_t>> k_nearest_dist2(
 {
     const size_t n = b.points.size();
     const size_t k_use = std::min(n, static_cast<size_t>(std::max(1, k)));
+    if (b.grid.enabled && n > 64) {
+        auto center = b.grid.cell_of(pt.x, pt.y, pt.z);
+        std::vector<std::pair<double, size_t>> cand;
+        for (int r = 0; r <= 8; ++r) {
+            for (int64_t dz = -r; dz <= r; ++dz) {
+                for (int64_t dy = -r; dy <= r; ++dy) {
+                    for (int64_t dx = -r; dx <= r; ++dx) {
+                        if (std::abs(dx) != r && std::abs(dy) != r && std::abs(dz) != r) continue;
+                        auto it = b.grid.buckets.find(
+                            SpatialGrid::pack_key(center[0] + dx, center[1] + dy, center[2] + dz));
+                        if (it == b.grid.buckets.end()) continue;
+                        for (size_t idx : it->second) {
+                            const double ex = pt.x - b.points[idx][0];
+                            const double ey = pt.y - b.points[idx][1];
+                            const double ez = pt.z - b.points[idx][2];
+                            cand.emplace_back(ex * ex + ey * ey + ez * ez, idx);
+                        }
+                    }
+                }
+            }
+            if (cand.size() >= k_use) {
+                std::partial_sort(
+                    cand.begin(),
+                    cand.begin() + static_cast<std::ptrdiff_t>(k_use),
+                    cand.end(),
+                    [](const auto& a, const auto& c) {
+                        return (a.first != c.first) ? (a.first < c.first) : (a.second < c.second);
+                    });
+                const double min_ring_d = std::max(0, r - 1) * b.grid.h;
+                if (cand[k_use - 1].first < min_ring_d * min_ring_d) {
+                    cand.resize(k_use);
+                    return cand;
+                }
+            }
+        }
+    }
     std::vector<std::pair<double, size_t>> dists;
     dists.reserve(n);
     for (size_t i = 0; i < n; ++i) {
@@ -251,13 +338,17 @@ inline std::vector<std::pair<double, size_t>> k_nearest_dist2(
             dists.begin(),
             dists.begin() + static_cast<std::ptrdiff_t>(k_use),
             dists.end(),
-            [](const auto& a, const auto& c) { return a.first < c.first; });
+            [](const auto& a, const auto& c) {
+                return (a.first != c.first) ? (a.first < c.first) : (a.second < c.second);
+            });
         dists.resize(k_use);
     } else {
         std::sort(
             dists.begin(),
             dists.end(),
-            [](const auto& a, const auto& c) { return a.first < c.first; });
+            [](const auto& a, const auto& c) {
+                return (a.first != c.first) ? (a.first < c.first) : (a.second < c.second);
+            });
     }
     return dists;
 }
@@ -339,12 +430,17 @@ inline MappingStats measure_mapping_to_points(
     double sum_d = 0.0;
     for (const auto& t : targets) {
         double best_d2 = 1e300;
-        for (const auto& sp : b.points) {
-            const double dx = t.x - sp[0];
-            const double dy = t.y - sp[1];
-            const double dz = t.z - sp[2];
-            const double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best_d2) best_d2 = d2;
+        if (b.grid.enabled) {
+            auto nn = k_nearest_dist2(b, t, 1);
+            if (!nn.empty()) best_d2 = nn[0].first;
+        } else {
+            for (const auto& sp : b.points) {
+                const double dx = t.x - sp[0];
+                const double dy = t.y - sp[1];
+                const double dz = t.z - sp[2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) best_d2 = d2;
+            }
         }
         const double d = std::sqrt(best_d2);
         if (d > stats.max_dist_m) stats.max_dist_m = d;

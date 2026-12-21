@@ -327,11 +327,13 @@ def main() -> int:
                     "type": "pressure",
                     "set": "wetted_surface",
                     "exchange_file": str(fsi_ex / "manifest.json"),
+                    "exchange_max_distance_m": 0.015,
                 },
                 {
                     "type": "traction",
                     "set": "wetted_surface",
                     "exchange_file": str(fsi_ex / "manifest.json"),
+                    "exchange_max_distance_m": 0.015,
                 },
             ],
             "resources": {"profile": "balanced"},

@@ -1,233 +1,142 @@
 # CrucibleFEA
 
-CrucibleFEA is a C++20 finite element solver, command line tool and agent-facing
-simulation contract for linear static, modal and steady-state thermal analysis
-on 2D and 3D meshes. It is built to be safe on a single laptop, verifiable by
-default and easy for both engineers and coding agents to drive.
+**Agent-first C++20 finite element solver for structural, thermal, thermoelastic, buckling, plasticity, and contact mechanics, with built-in verification and one-way FSI/CHT coupling.**
 
-Case studies, CAD models and the interactive portfolio live in the companion
-repository: https://github.com/ajeet-krish/FEA-studies
+CrucibleFEA (`crucible`, 2.0 MB release binary) is a deterministic, fail-closed FEA solver built for solo engineers, hardware startups, and AI coding agents. Every simulation follows a strict `validate -> plan -> run --approve <plan_hash> -> report` pipeline: stdout emits compact JSON, logs stay on disk, mandatory physics checks fail closed with exit code `8`, and self-contained HTML reports + zero-dependency PNG plots render out of the box.
 
-## What makes it different
+---
 
-- Bounded by default. Every run has a thread cap, memory budget and wall-time
-  deadline. Jobs are cost-estimated before large allocations. Defaults leave
-  headroom for the operating system (balanced profile uses half the hardware
-  threads, 4096 MB and 600 s).
-- Fail-closed verification. Mandatory checks for boundary resolution, mesh
-  validity, finite values, linear residual, equilibrium, energy balance and
-  solver convergence produce a verdict of `verified`, `usable_with_caveats` or
-  `failed`. A failed mandatory check exits with code 8, returns error code
-  `verification_failed` and no verified claim.
-- Deterministic, reproducible output. Each run writes a structured explanation,
-  a SHA-256 reproducibility manifest, a deterministic engineering `fields_hash`,
-  captioned PNG plots and Markdown plus self-contained HTML reports. The report
-  command re-renders from `result.json` and plot files alone and flags drift when
-  the job or mesh changes.
-- Auditable acceptance and V&V. Optional job acceptance criteria evaluate
-  deterministically to pass, fail or unknown with margins; `crucible check`
-  reports the outcome; every run writes `vv_manifest.json` with validated
-  scope, checks and artifact hashes; `crucible vv --run` executes built-in
-  patch, modal and thermal code-verification benchmarks.
-- Agent-ready contract. A versioned JSON job and result schema, compact JSON
-  output, stable exit and error codes, compact capabilities, evidence-carrying
-  result and run summaries and a generated MCP stdio wrapper expose the same
-  contract to people, scripts and agents.
-- No external plotting runtime. Plots and reports are rendered by the C++ binary
-  with a built-in rasteriser and PNG writer; zlib compression is used when
-  available at build time with a std-only stored fallback.
-- Progress and status. `run` emits deterministic progress JSONL on stderr and
-  writes atomic status sidecars and `status.json`; `crucible status` reads them.
+## How the Full Physics Stack Works Together
 
-## Analyses and element support
+CrucibleFEA pairs with [`anvil-mesh`](../anvil-mesh) (CAD-to-mesh) and [`vortex-cfd`](../vortex-cfd) (CFD/CHT) through the shared `sim-contract-v2` CLI contract and the neutral `fsi-cht-exchange-v1` surface bundle:
 
-- Static structural analysis: 2D bar, T3, Q4, Q8; 3D T4, H8, T10 quadratic
-  tetrahedra. Linear elastic isotropic materials, plane stress or plane strain,
-  selective reduced integration and B-bar locking mitigation, consistent surface
-  pressure and traction, body forces, penalty tie constraints, multi-material
-  T10 volume sets.
-- Modal analysis: natural frequencies and mode shapes on Q4, T4 and T10 models
-  with consistent mass and shift-invert subspace iteration. A direct reduced
-  stiffness factor is used when the plan budget fits; larger models and
-  `solver: cg` use deterministic preconditioned CG inner solves, with optional
-  `modal_shift_hz`. Modal diagnostics expose outer and inner iterations,
-  algorithm, shift, residual history and convergence.
-- Steady-state thermal analysis: 2D Q4 and 3D T10 conduction with nodal and
-  surface heat flux, convection and heat generation.
-- Solver backends: optional Eigen sparse LDLT direct backend, dense Cholesky,
-  preconditioned CG with Jacobi, SSOR, IC(0) and Block Jacobi, plus an optional
-  plugin boundary for external CHOLMOD and MUMPS direct libraries when found at
-  build time (never bundled; exercised by a dedicated Ubuntu CI job). Parallel deterministic CSR compression and
-  vector, Jacobi and block-Jacobi updates preserve thread-count hash equality.
-  Grid size memory is estimated with `plan` before solving.
-- Meshes: Gmsh ASCII v4.x `.msh` and mesh `.json`. Unsupported or skipped
-  elements are reported and fail validation for stable analyses.
-- Units: SI is canonical and default. Static and modal jobs may declare
-  `mm-t-s` (mm, tonne, s, N, MPa, t/mm3); inputs are converted to SI and both
-  original and converted values are recorded in provenance. Thermal requires SI.
+```mermaid
+flowchart TB
+    CAD["CAD Geometry (.step / .brep / .iges)"] --> ANVIL_INSP["anvil geometry inspect (units, surfaces, confirmations_needed)"]
+    ANVIL_INSP --> ANVIL_PLAN["anvil plan -> mesh generate --approve"]
+    ANVIL_PLAN -->|"MSH 4.1 T10 (solid)"| CRUCIBLE_INSP["crucible inspect (verify T10 & physical sets)"]
+    ANVIL_PLAN -->|"MSH 2.2 / .su2 (fluid)"| VORTEX_CHK["vortex check -> plan -> run --approve"]
+    CAD -->|"Vortex Box3D / STL"| VORTEX_CHK
+    VORTEX_CHK -->|"cht / steady / rans / lbm"| VORTEX_EXP["vortex export-surface --surface wall"]
+    VORTEX_EXP -->|"fsi-cht-exchange-v1 (manifest.json + fields_hash)"| MAPPER["surface_exchange.hpp (k-NN IDW + SpatialGrid)"]
+    CRUCIBLE_INSP --> CRUCIBLE_VAL["crucible validate (schema, BCs, max_distance_m)"]
+    MAPPER --> CRUCIBLE_VAL
+    CRUCIBLE_VAL --> CRUCIBLE_PLAN["crucible plan (memory/time budget, assumptions, plan_hash)"]
+    CRUCIBLE_PLAN -->|"Human confirms confirmations_needed"| CRUCIBLE_RUN["crucible run --approve <plan_hash>"]
+    CRUCIBLE_RUN -->|"Pass"| REPORT["report.html + PNG plots + result.json + vv_manifest.json (exit 0)"]
+    CRUCIBLE_RUN -->|"Mandatory check fails"| FAIL8["Fail-closed exit 8 (verification_failed, no verified claim)"]
+```
 
-The capability registry is the authoritative list. Run `crucible capabilities`.
+---
 
-## Installation
+## 60-Second Quickstart Demo
 
-Prebuilt binaries and packages are published on version tags:
-
-- **Homebrew (macOS Apple Silicon & Linux):**
-  ```sh
-  brew install ajeet-krish/tap/crucible-fea
-  ```
-- **PyPI (binary-bundled wheel, zero compiler required):**
-  ```sh
-  pip install crucible-fea
-  ```
-- **Shell installer (GitHub Releases with SHA-256 verification):**
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/ajeet-krish/crucible-fea/main/packaging/install.sh | sh
-  ```
-- **Container (GHCR with `crucible` + `gmsh`):**
-  ```sh
-  docker run --rm ghcr.io/ajeet-krish/crucible-fea:latest doctor
-  ```
-
-For STEP CAD-to-mesh automation, install [anvil-mesh](https://github.com/ajeet-krish/anvil-mesh) and `gmsh`.
-
-## Build
-
-Requirements: CMake 3.15+, a C++20 compiler, OpenMP. Eigen3 is optional but
-recommended for the sparse direct solver. Google Test is fetched by CMake for
-the test suite.
+### 1. Build from source (macOS Apple Silicon or Linux)
 
 ```sh
-cmake -B build
+cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-On Apple Silicon with Homebrew, CMake discovers `/opt/homebrew/opt/libomp`
-automatically. On Ubuntu install `libomp-dev` and `libeigen3-dev`; on macOS run
-`brew install libomp eigen`.
-
-Install and export the library and CLI:
+Or install the Python wrapper / CLI:
 
 ```sh
-cmake --install build --prefix "$HOME/.local"
+pip install crucible-fea
+# or: brew install ajeet-krish/tap/crucible-fea
 ```
 
-Consumers can use `find_package(crucible-fea CONFIG REQUIRED)` and link
-`crucible-fea::crucible_fea`, or fetch a tagged release with CMake FetchContent.
-
-## Quick start
+### 2. Run a verified structural FEA job (with mandatory approval gate)
 
 ```sh
-# Discover commands, analyses, maturity, exit codes and tool schemas
-# Compact by default; use --all or --section <name> for the full registry
-./build/crucible capabilities
-
-# Inspect a mesh: nodes, DOFs, bounds, element types, physical sets
+# 1. Inspect the 3D T10 mesh and physical groups
 ./build/crucible inspect examples/meshes/lug_bracket.msh
 
-# Validate, cost-plan, run, read the verdict and render the report
-# run --summary prints a compact evidence summary; omit it for the full manifest
+# 2. Validate job schema, units, and boundary conditions
 ./build/crucible validate examples/jobs/lug_static.json
+
+# 3. Generate plan_hash, resource estimate, and confirmations_needed
 ./build/crucible plan examples/jobs/lug_static.json
-./build/crucible run examples/jobs/lug_static.json --summary
-./build/crucible result examples/jobs/runs/lug_static --summary
+
+# 4. Execute with the exact plan_hash from step 3
+./build/crucible run examples/jobs/lug_static.json --approve <plan_hash> --summary
+
+# 5. Render deterministic report.md, report.html, and PNG plots
 ./build/crucible report examples/jobs/runs/lug_static
-
-# Process-per-job batch under shared thread and memory budgets
-./build/crucible batch examples/batch_lug_manifest.json
-
-# Generated MCP stdio wrapper (tools and schemas come from the registry)
-./build/crucible mcp
 ```
 
-Example jobs cover static, modal, thermal and preconditioned CG runs on a small
-T10 lug bracket mesh. Outputs are staged in a hidden sibling directory and
-published atomically. Existing run directories are never overwritten without
-`overwrite: true` or `--overwrite`. Solver logs go to `logs/solver.log`; stdout
-is compact JSON.
+Repeat `run` with the same `--approve <plan_hash>` and unchanged inputs returns `"reused": true` without recomputing.
 
-## Verification and verdicts
+---
 
-Every run writes `verification.json` and `result.json.verification`. Mandatory
-checks are solver-owned and cannot be disabled or loosened. A job may tighten
-thresholds for residual, equilibrium and energy checks; effective overrides are
-echoed in `verification.threshold_overrides`.
+## Live End-to-End Capstone Demo (CAD -> Mesh -> CFD/CHT -> FEA)
 
-- `verified`: all mandatory checks pass and no caveats apply.
-- `usable_with_caveats`: all mandatory checks pass with named caveats and
-  remedies.
-- `failed`: a mandatory check failed or could not be evaluated. Status is error,
-  exit code is 8, error code is `verification_failed`, and the result, report and
-  failed check list carry no verified claim.
-
-`result.json` contains an explanation with intent, inputs and units, assumptions,
-method and execution, results with extreme locations, verification definitions,
-what was not checked, prohibited conclusions, descriptive acceptance outcome,
-caveats, sensitivity, next steps, plots and reproduction. See
-`docs/agent-usage.md` for the complete contract.
-
-## Resource profiles
-
-| profile | threads | memory | timeout |
-|---|---|---|---|
-| eco | 2 | 2048 MB | 300 s |
-| balanced | half hardware threads | 4096 MB | 600 s |
-| max | hardware threads minus two | 8192 MB | 1200 s |
-
-Threads are capped to the hardware thread count. Override per job with the
-`resources` block or CLI flags. `force: true` allows an intentional over-memory
-run. Batch runs cap the sum of running child threads and estimated memory and
-terminate children over budget or timeout.
-
-## Repository layout
-
-```text
-include is public through src/ (installed under include/crucible)
-src/                 solver kernel, CLI, MCP, schemas logic and agent contract
-tests/               137 Google Test checks (kernel, verification, contract, plots, MCP, C ABI, modal) plus C ABI smoke
-schema/              job-v1 and result-v1 JSON schemas
-examples/            sample jobs, small lug bracket mesh and batch manifest
-docs/agent-usage.md  full agent and contract reference
-scripts/             resource measurement, baseline, scale benchmark and token budget probe
-python/              thin Python CLI wrapper, tests and batch study example
-src/crucible_c.h    versioned C ABI for inspect, validate, plan, run, result and cancel
-cmake/               package configuration template
-```
-
-## Tests and resource baseline
+Run the full cross-solver pipeline chaining `gmsh` -> `anvil` -> `vortex` -> `crucible` on a 3D air-cooled aluminum heatsink block (`0.08 x 0.04 x 0.04` m):
 
 ```sh
-ctest --test-dir build --output-on-failure
-python3 scripts/measure_resources.py --quick
-python3 scripts/measure_resources.py --baseline scripts/resource-baseline.json
-python3 scripts/benchmark_scale.py --quick
-python3 scripts/benchmark_scale.py
+python3 scripts/run_capstone_cht_fsi.py --mode all \
+  --anvil-bin /Users/ajeet/Projects/Tools/anvil-mesh/target/release/anvil \
+  --vortex-bin /Users/ajeet/Projects/Tools/vortex-cfd/target/release/vortex \
+  --crucible-bin ./build/crucible
 ```
 
-The suite covers elements, patch tests, beam, Cook membrane, plate with hole,
-thermal analytical cases, preconditioners, verification and fail-closed negative
-cases, determinism and fields hash, drift, report rendering from result alone,
-plot metadata and PNG validity, MCP tool generation and structured errors.
+**Observed live end-to-end results (Apple Silicon, Release binaries):**
 
-## Roadmap and limitations
+| Pipeline | Coupling Fields (`fsi-cht-exchange-v1`) | Verdict | Measured FEA Metrics |
+| :--- | :--- | :--- | :--- |
+| **CHT + Thermoelasticity** (`vortex cht` -> `crucible thermoelastic`) | `htc_w_m2k`, `t_ref_k`, `temperature_k`, `heat_flux_w_m2` | `verified` (exit `0`) | `min_temperature_k`: `352.76 K`, `max_temperature_k`: `353.15 K`, `max_displacement_m`: `7.89e-5 m`, `max_von_mises_pa`: `180.38 MPa` |
+| **One-Way FSI** (`vortex steady` -> `crucible static`) | `pressure_pa`, `traction_pa` (mapped within `15 mm`) | `verified` (exit `0`) | `max_displacement_m`: `2.56e-15 m`, `max_von_mises_pa`: `4.57e-3 Pa` |
 
-Progress events with pollable status, acceptance criteria, `check`,
-convergence studies with GCI, validated scope packs, `vv_manifest.json`,
-declared `mm-t-s` static and modal units, optional CHOLMOD/MUMPS solver backend
-plugins, iterative shift-invert modal scaling validated to a 110k DOF T10
-benchmark, a versioned C ABI, a thin Python CLI wrapper and built-in V&V
-benchmarks are available. Artifact archive packaging remains planned. Further
-planned families include transient dynamics, nonlinear, contact, buckling,
-plasticity, adaptive refinement, thermoelastic coupling and project
-applications.
+Or couple any pre-exported `fsi-cht-exchange-v1` bundle directly with `scripts/couple_fsi_cht.py`:
 
-Current limits: static and modal accept SI or mm-t-s; thermal accepts SI only.
-2D thermal is Q4 only, 3D thermal is T10 only, modal is Q4/T4/T10 only, modal
-benchmarks are validated through 110,565 DOF, no GPU or WASM solving, and C ABI
-calls are serialized per process. See `docs/agent-usage.md` for the complete
-list.
+```sh
+python3 scripts/couple_fsi_cht.py \
+  --exchange examples/fsi_cht/aero_pressure_bundle \
+  --fea-job examples/fsi_cht/lug_fsi_job.json \
+  --crucible-bin ./build/crucible --approve
+```
 
-## License
+---
 
-MIT License. See [LICENSE](LICENSE).
+## Solver Capabilities & Verification Benchmarks (`crucible vv --run`)
+
+All 7 stable analysis families are backed by solver-owned mandatory checks (residual, equilibrium, reaction balance, energy balance, stress sanity, solver convergence) and built-in analytical V&V benchmarks:
+
+```sh
+./build/crucible vv --run
+```
+
+| Benchmark ID | Analysis | Metric | Measured Error / Value | Tolerance |
+| :--- | :--- | :--- | :--- | :--- |
+| `static_q4_patch_constant_strain` | `static` | `max_relative_sigma_xx_error` | `2.05%` | `5.0%` |
+| `static_t10_cantilever_bending` | `static` (3D T10) | `relative_tip_deflection_error` | `0.133%` | `5.0%` |
+| `modal_q4_slender_cantilever` | `modal` | `relative_first_frequency_error` | `1.28%` | `10.0%` |
+| `thermal_q4_linear_gradient` | `thermal` | `max_abs_temperature_error_K` | `3.98e-13 K` | `1e-4 K` |
+| `static_reaction_balance` | `static` | `relative_reaction_balance_error` | `2.88e-13` | `1e-6` |
+| `convergence_gci_synthetic` | `static` | `max_gci_function_error` | `5.11e-13` | `1e-4` |
+| `thermoelastic_q4_constrained_bar` | `thermoelastic` | `relative_axial_thermal_stress_error` | `4.97e-16` | `0.1%` |
+| `buckling_q4_euler_column` | `buckling` | `relative_critical_load_error` | `0.785%` | `10.0%` |
+| `plasticity_t10_uniaxial_yield` | `plasticity` | `max_eq_plastic_strain` | `0.01752` | `> 0` |
+| `contact_q4_rigid_stop` | `contact` | `max_penetration_m` | `2.49e-5 m` | `1e-4 m` |
+
+Additional measured checks:
+- **Test suite:** `147` Google Tests + `crucible_c_abi_smoke` pass (`100%`).
+- **Agent token budget:** `cold_workflow` = `17,712` bytes (`<= 20,000` byte gate); `capabilities_compact` = `7,570` bytes.
+- **Scale & performance:** OpenMP parallel T10 assembly with deterministic thread-ordered triplet merge; `SpatialGrid` O(1) amortized k-NN lookup in [surface_exchange.hpp](src/surface_exchange.hpp); optional CHOLMOD and MUMPS direct backends.
+
+---
+
+## Agent Contract & Exit Codes (`sim-contract-v2`)
+
+| Exit Code | Meaning | Behavior |
+| :--- | :--- | :--- |
+| `0` | `ok` | Completed with `verified`, `converged`, or `usable_with_caveats` |
+| `2` | `usage_error` | Invalid CLI flags or missing arguments |
+| `3` | `schema_error` | Unknown job keys, bad types, or missing required fields |
+| `4` | `validation_error` | Invalid mesh, missing BC sets, or exchange projection distance exceeded |
+| `5` | `resource_error` | Over memory/thread budget without `--force-budget` |
+| `6` | `solver_error` | Singular system or non-convergence |
+| `7` | `io_error` | Missing mesh/job file or output directory conflict |
+| `8` | `verification_failed` | Fail-closed mandatory check failure (no plots, no verified claim) |
+
+See [docs/agent-usage.md](docs/agent-usage.md), [docs/sim-contract-v2.md](docs/sim-contract-v2.md), [docs/fsi-cht-exchange-v1.md](docs/fsi-cht-exchange-v1.md), and [SKILL.md](SKILL.md) for the complete MCP and CLI reference.

@@ -26,6 +26,7 @@ namespace vv {
 inline const std::vector<std::string>& static_benchmark_ids() {
     static const std::vector<std::string> v = {
         "static_q4_patch_constant_strain",
+        "static_t10_cantilever_bending",
         "static_reaction_balance",
         "convergence_gci_synthetic"};
     return v;
@@ -546,8 +547,112 @@ inline json::Value run_contact_q4_rigid_stop() {
                        "max_penetration_m", cres.max_penetration, 0.0, ccfg.penetration_tol, "m");
 }
 
+inline json::Value run_static_t10_cantilever_bending() {
+    // 3D T10 cantilever beam: L = 0.4 m, b = 0.04 m, h = 0.04 m, P = -1000 N tip shear
+    const double L = 0.4, b = 0.04, h = 0.04, P = -1000.0;
+    const int nx = 6, ny = 2, nz = 2;
+    Mesh m;
+    m.dim = 3;
+    m.mat = Material::steel();
+    m.mat.E = 200.0e9;
+    m.mat.nu = 0.3;
+
+    auto corner_id = [&](int ix, int iy, int iz) {
+        return (iz * (ny + 1) + iy) * (nx + 1) + ix;
+    };
+    for (int iz = 0; iz <= nz; ++iz) {
+        for (int iy = 0; iy <= ny; ++iy) {
+            for (int ix = 0; ix <= nx; ++ix) {
+                m.nodes.push_back({
+                    L * ix / nx,
+                    h * iy / ny,
+                    b * iz / nz
+                });
+            }
+        }
+    }
+    std::map<std::pair<int, int>, int> edge_mid;
+    auto get_mid = [&](int a, int b_id) -> int {
+        auto key = std::make_pair(std::min(a, b_id), std::max(a, b_id));
+        auto it = edge_mid.find(key);
+        if (it != edge_mid.end()) return it->second;
+        int id = static_cast<int>(m.nodes.size());
+        m.nodes.push_back({
+            0.5 * (m.nodes[a].x + m.nodes[b_id].x),
+            0.5 * (m.nodes[a].y + m.nodes[b_id].y),
+            0.5 * (m.nodes[a].z + m.nodes[b_id].z)
+        });
+        edge_mid[key] = id;
+        return id;
+    };
+    const int tets[5][4] = {
+        {0, 1, 3, 4}, {1, 2, 3, 6}, {1, 4, 5, 6}, {3, 4, 6, 7}, {1, 3, 4, 6}
+    };
+    for (int iz = 0; iz < nz; ++iz) {
+        for (int iy = 0; iy < ny; ++iy) {
+            for (int ix = 0; ix < nx; ++ix) {
+                int hex[8] = {
+                    corner_id(ix, iy, iz),
+                    corner_id(ix + 1, iy, iz),
+                    corner_id(ix + 1, iy + 1, iz),
+                    corner_id(ix, iy + 1, iz),
+                    corner_id(ix, iy, iz + 1),
+                    corner_id(ix + 1, iy, iz + 1),
+                    corner_id(ix + 1, iy + 1, iz + 1),
+                    corner_id(ix, iy + 1, iz + 1)
+                };
+                for (int e = 0; e < 5; ++e) {
+                    std::array<int, 10> t10{};
+                    for (int k = 0; k < 4; ++k) t10[k] = hex[tets[e][k]];
+                    t10[4] = get_mid(t10[0], t10[1]);
+                    t10[5] = get_mid(t10[1], t10[2]);
+                    t10[6] = get_mid(t10[2], t10[0]);
+                    t10[7] = get_mid(t10[0], t10[3]);
+                    t10[8] = get_mid(t10[1], t10[3]);
+                    t10[9] = get_mid(t10[2], t10[3]);
+                    m.tet10_elements.push_back(t10);
+                }
+            }
+        }
+    }
+
+    std::vector<int> tip_nodes;
+    for (int i = 0; i < m.num_nodes(); ++i) {
+        if (std::abs(m.nodes[i].x) < 1e-12) {
+            m.dirichlet.push_back({i, 0, 0.0});
+            m.dirichlet.push_back({i, 1, 0.0});
+            m.dirichlet.push_back({i, 2, 0.0});
+        } else if (std::abs(m.nodes[i].x - L) < 1e-12) {
+            tip_nodes.push_back(i);
+        }
+    }
+    for (int nid : tip_nodes) {
+        m.neumann.push_back({nid, 1, P / static_cast<double>(tip_nodes.size())});
+    }
+
+    fea::SolverConfig cfg;
+    cfg.solver = LinearSolverType::AUTO;
+    auto res = fea::solve(m, cfg);
+    double sum_uy = 0.0;
+    for (int nid : tip_nodes) sum_uy += res.displacement[static_cast<size_t>(3 * nid + 1)];
+    const double w_num = sum_uy / static_cast<double>(tip_nodes.size());
+
+    const double I = b * h * h * h / 12.0;
+    const double A = b * h;
+    const double G = m.mat.E / (2.0 * (1.0 + m.mat.nu));
+    const double kappa = 5.0 / 6.0;
+    const double w_ref = P * L * L * L / (3.0 * m.mat.E * I) + P * L / (kappa * G * A);
+    const double rel_err = std::abs(w_num - w_ref) / std::abs(w_ref);
+    const double tol = 0.05;
+    bool passed = !res.displacement.empty() && rel_err <= tol;
+    return case_result("static_t10_cantilever_bending", "static", passed,
+                       "relative_tip_deflection_error", rel_err, 0.0, tol,
+                       "relative_to_Timoshenko");
+}
+
 inline json::Value run_benchmark(const std::string& id) {
     if (id == "static_q4_patch_constant_strain") return run_static_q4_patch();
+    if (id == "static_t10_cantilever_bending") return run_static_t10_cantilever_bending();
     if (id == "modal_q4_slender_cantilever") return run_modal_q4_slender_cantilever();
     if (id == "thermal_q4_linear_gradient") return run_thermal_q4_linear_gradient();
     if (id == "static_reaction_balance") return run_static_reaction_balance();
@@ -567,6 +672,7 @@ inline json::Value run_all_benchmarks() {
     json::Value cases = json::Value::array();
     int passed = 0, failed = 0;
     for (const char* id : {"static_q4_patch_constant_strain",
+                           "static_t10_cantilever_bending",
                            "modal_q4_slender_cantilever",
                            "thermal_q4_linear_gradient",
                            "static_reaction_balance",

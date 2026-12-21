@@ -94,6 +94,7 @@ set(FEA_HEADERS
   src/solver.hpp
   src/solver_backend.hpp
   src/sparse.hpp
+  src/surface_exchange.hpp
   src/thermal.hpp
   src/thermal_3d.hpp
   src/verification.hpp
@@ -184,6 +185,14 @@ endif()
 if(CRUCIBLE_BUILD_CLI)
   add_executable(crucible src/main_crucible.cpp)
   target_link_libraries(crucible PRIVATE crucible_fea)
+  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT MSVC)
+    target_compile_options(crucible PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+      target_link_options(crucible PRIVATE -Wl,-dead_strip)
+    else()
+      target_link_options(crucible PRIVATE -Wl,--gc-sections)
+    endif()
+  endif()
   if(ZLIB_FOUND)
     target_compile_definitions(crucible PRIVATE CRUCIBLE_HAS_ZLIB=1)
     target_link_libraries(crucible PRIVATE ZLIB::ZLIB)

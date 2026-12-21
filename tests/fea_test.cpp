@@ -4765,8 +4765,8 @@ TEST(VvTest, PacksAndBenchmarksPass) {
     EXPECT_EQ(vv::benchmarks_json().items().size(), 5u);
     json::Value res = vv::run_all_benchmarks();
     EXPECT_EQ(res.at("status").as_string(), "ok");
-    EXPECT_EQ(res.at("total").as_int(), 9);
-    EXPECT_EQ(res.at("passed").as_int(), 9);
+    EXPECT_EQ(res.at("total").as_int(), 10);
+    EXPECT_EQ(res.at("passed").as_int(), 10);
     EXPECT_EQ(res.at("failed").as_int(), 0);
 }
 
@@ -6011,6 +6011,29 @@ TEST(SurfaceExchangeTest, LoadValidateMapAndPlanHashDrift) {
     job::Job j_bad = job::load_job(job_path.string());
     EXPECT_THROW(job::validate_job(j_bad, m1), job::JobException);
     fs::remove_all(dir);
+}
+
+TEST(SurfaceExchangeTest, SpatialGridMatchesBruteForceOn500Points) {
+    surface_exchange::ExchangeBundle b;
+    for (int i = 0; i < 500; ++i) {
+        double x = 0.01 * (i % 25);
+        double y = 0.01 * ((i / 25) % 20);
+        double z = 0.005 * (i % 5);
+        b.points.push_back({x, y, z});
+        b.pressure_pa.push_back(1000.0 + 500.0 * x - 250.0 * y + 100.0 * z);
+    }
+    b.grid.build(b.points);
+    ASSERT_TRUE(b.grid.enabled);
+
+    for (int q = 0; q < 20; ++q) {
+        Node pt{0.012 * q, 0.009 * q, 0.003 * (q % 4)};
+        auto fast = surface_exchange::sample_scalar(b, b.pressure_pa, pt, 4);
+        b.grid.enabled = false;
+        auto slow = surface_exchange::sample_scalar(b, b.pressure_pa, pt, 4);
+        b.grid.enabled = true;
+        EXPECT_NEAR(fast.value, slow.value, 1e-12);
+        EXPECT_NEAR(fast.min_dist, slow.min_dist, 1e-12);
+    }
 }
 
 TEST(OneWayFsiE2ETest, LugPressureAndTractionFromExchangeBundle) {
