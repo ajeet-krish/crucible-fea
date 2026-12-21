@@ -26,13 +26,20 @@ void print_usage() {
         << "  crucible inspect <mesh> [--scaffold] [--pretty]\n"
         << "  crucible validate <job.json> [--pretty]\n"
         << "  crucible plan <job.json> [flags] [--pretty]\n"
-        << "  crucible run <job.json> [flags] [--pretty]\n"
+        << "  crucible run <job.json> --approve <plan_hash> [flags] [--pretty]\n"
         << "  crucible result <run_dir> [--summary] [--pretty]\n"
+        << "  crucible show <run_dir> [--pretty]\n"
         << "  crucible report <run_dir> [--pretty]\n"
         << "  crucible batch <manifest.json> [--pretty]\n"
+        << "  crucible sweep <manifest.json> [--pretty]\n"
+        << "  crucible doctor [--pretty]\n"
+        << "  crucible geometry inspect <file> [--pretty]\n"
+        << "  crucible mesh generate <spec.json> --approve <plan_hash> [--pretty]\n"
+        << "  crucible help <command> --json\n"
         << "  crucible mcp\n"
         << "  crucible list | bench <name> [--solver ...] [--prec ...] [--nx N] [--q8] [--vtk] [--out DIR]\n\n"
         << "Job flags:\n"
+        << "  --approve HASH         Required plan_hash from 'crucible plan'\n"
         << "  --out DIR              Override output directory (atomic publish; no overwrite by default)\n"
         << "  --overwrite            Allow replacing an existing output directory\n"
         << "  --force-budget         Allow an intentionally over-budget run\n"
@@ -371,6 +378,9 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
             pf.ov.force_budget = true;
         } else if (arg == "--experimental") {
             pf.ov.experimental = true;
+        } else if (arg == "--approve") {
+            pf.ov.approve_hash = need_value(arg);
+            pf.ov.has_approve = true;
         } else if (arg == "--out" || arg == "--output") {
             pf.ov.has_out = true;
             pf.ov.out_dir = need_value(arg);
@@ -416,12 +426,28 @@ ParsedFlags parse_cli_flags(int argc, char* argv[], int start) {
 
 int dispatch(int argc, char* argv[]) {
     namespace fs = std::filesystem;
-    if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h" ||
-        std::string(argv[1]) == "help") {
+    if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h") {
         print_usage();
         return 0;
     }
     const std::string cmd = argv[1];
+    if (cmd == "help") {
+        if (argc >= 3 && std::string(argv[2]).rfind("--", 0) != 0) {
+            bool pretty = false;
+            for (int i = 3; i < argc; ++i) {
+                if (std::string(argv[i]) == "--pretty") pretty = true;
+            }
+            return cli::help_json_command(argv[2], pretty);
+        }
+        print_usage();
+        return 0;
+    }
+    if (cmd == "geometry" || cmd == "mesh") {
+        std::vector<std::string> sub;
+        sub.push_back(cmd);
+        for (int i = 2; i < argc; ++i) sub.emplace_back(argv[i]);
+        return cli::forward_anvil_command(sub, false);
+    }
     const std::string exe_path = cli::self_executable(argv[0]);
     if (cmd == "list") {
         json::Value out = json::Value::object();
@@ -449,6 +475,9 @@ int dispatch(int argc, char* argv[]) {
     if (cmd == "capabilities") {
         return cli::capabilities_command(pf.pretty, pf.all, pf.section);
     }
+    if (cmd == "doctor") {
+        return cli::doctor_command(pf.pretty);
+    }
     if (cmd == "inspect") {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "mesh", "inspect requires a mesh path");
@@ -473,6 +502,11 @@ int dispatch(int argc, char* argv[]) {
         if (pf.positional.empty())
             job::fail(2, "usage_error", "run", "result requires a run directory or result.json path");
         return cli::result_command(pf.positional, pf.summary, pf.pretty);
+    }
+    if (cmd == "show") {
+        if (pf.positional.empty())
+            job::fail(2, "usage_error", "run", "show requires a run directory or result.json path");
+        return cli::show_command(pf.positional, pf.summary, pf.pretty);
     }
     if (cmd == "check") {
         if (pf.positional.empty())
@@ -500,13 +534,13 @@ int dispatch(int argc, char* argv[]) {
     if (cmd == "mcp") {
         return mcp::serve_stdio(exe_path);
     }
-    if (cmd == "batch") {
+    if (cmd == "batch" || cmd == "sweep") {
         if (pf.positional.empty())
-            job::fail(2, "usage_error", "manifest", "batch requires a manifest JSON path");
+            job::fail(2, "usage_error", "manifest", cmd + " requires a manifest JSON path");
 #ifndef _WIN32
         return cli::batch_command(pf.positional, exe_path, pf.pretty);
 #else
-        job::fail(2, "usage_error", "batch", "batch is supported on macOS and Linux only");
+        job::fail(2, "usage_error", cmd, cmd + " is supported on macOS and Linux only");
 #endif
     }
     job::fail(2, "usage_error", cmd, "unknown command '" + cmd + "'",

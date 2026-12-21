@@ -80,6 +80,10 @@ inline cli::CliOverrides overrides_from_args(const json::Value& args) {
         if (ov.out_dir.empty())
             job::fail(2, "usage_error", "out", "out must be a non-empty path");
     }
+    if (args.contains("approve")) {
+        ov.approve_hash = arg_string(args, "approve");
+        ov.has_approve = !ov.approve_hash.empty();
+    }
     if (args.contains("profile")) {
         std::string p = arg_string(args, "profile");
         if (!runtime::parse_profile(p, ov.profile))

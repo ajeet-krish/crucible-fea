@@ -52,6 +52,8 @@ struct CliOverrides {
     int memory_mb = -1;
     double timeout_s = -1.0;
     bool experimental = false;
+    bool has_approve = false;
+    std::string approve_hash;
 };
 
 inline void apply_overrides(job::Job& j, const CliOverrides& o) {
@@ -341,7 +343,7 @@ inline json::Value build_summary_json(const json::Value& full, const json::Value
                                       bool include_artifacts) {
     json::Value sm = json::Value::object();
     for (const char* k : {"schema_version", "status", "name", "analysis", "verdict",
-                          "maturity", "vv_pack", "results", "error"}) {
+                          "maturity", "vv_pack", "plan_hash", "reused", "results", "error"}) {
         const json::Value* f = full.find(k);
         if (f) sm.set(k, *f);
     }
@@ -982,6 +984,55 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                       "raise resources.memory_mb, choose solver cg, lower mesh size, "
                       "or set resources.force=true for an intentional over-budget run");
         }
+
+        const std::string expected_hash = job::compute_plan_hash(j, m, plan);
+        std::string plan_cmd = "crucible plan " + j.path.string();
+        if (ov.has_out) plan_cmd += " --out " + j.output_dir.string();
+        if (ov.overwrite) plan_cmd += " --overwrite";
+        if (ov.force_budget) plan_cmd += " --force-budget";
+        if (ov.has_profile) plan_cmd += " --profile " + std::string(runtime::profile_name(ov.profile));
+
+        if (!ov.has_approve || ov.approve_hash.empty()) {
+            job::fail(4, "approval_required", "--approve",
+                      "run requires --approve <plan_hash>",
+                      "run crucible plan first and pass the returned plan_hash",
+                      {{plan_cmd, "compute plan_hash"}});
+        }
+        if (ov.approve_hash != expected_hash) {
+            job::fail(4, "approval_mismatch", "--approve",
+                      "provided approval hash '" + ov.approve_hash + "' does not match resolved plan_hash '" + expected_hash + "'",
+                      "rerun crucible plan and approve the current plan_hash",
+                      {{plan_cmd, "refresh plan_hash"}});
+        }
+
+        const fs::path existing_res_path = j.output_dir / "result.json";
+        if (fs::exists(existing_res_path)) {
+            try {
+                json::Value existing = json::Value::parse_file(existing_res_path.string());
+                const json::Value* eph = existing.find("plan_hash");
+                const json::Value* ev = existing.find("verdict");
+                const std::string evs = (ev && ev->is_string()) ? ev->as_string() : "";
+                if (eph && eph->is_string() && eph->as_string() == expected_hash &&
+                    (evs == "verified" || evs == "usable_with_caveats")) {
+                    json::Value dr = drift_check(existing, j.output_dir);
+                    const json::Value* dd = dr.find("drift_detected");
+                    if (!dd || !dd->is_bool() || !dd->as_bool()) {
+                        existing.set("reused", json::Value::boolean(true));
+                        update_status("ok", "done", evs, 0, "");
+                        emit_progress("run_finished", "done", "ok", evs, 0);
+                        if (summary) {
+                            print_json(build_summary_json(existing, dr, true), pretty);
+                        } else {
+                            print_json(existing, pretty);
+                        }
+                        return 0;
+                    }
+                }
+            } catch (...) {
+                // Fall through to normal overwrite check if existing result.json is unreadable.
+            }
+        }
+
         if (fs::exists(j.output_dir) && !j.overwrite) {
             job::fail(7, "output_exists", "output_dir",
                       "output directory already exists: " + j.output_dir.string(),
@@ -1558,6 +1609,8 @@ inline int run_job_command(const std::string& job_path, const CliOverrides& ov, 
                 out.set("verdict", json::Value::string(bundle.verdict));
                 out.set("maturity", json::Value::string(maturity));
                 out.set("vv_pack", json::Value::string(bundle.vv_pack));
+                out.set("plan_hash", json::Value::string(expected_hash));
+                out.set("reused", json::Value::boolean(false));
                 out.set("name", json::Value::string(j.name));
                 out.set("analysis", json::Value::string(j.analysis));
                 json::Value jobj = json::Value::object();
@@ -1775,6 +1828,16 @@ inline int convergence_command(const std::string& manifest_path_arg, bool pretty
             ov.has_out = true;
             ov.out_dir = out_dir;
             ov.overwrite = true;
+            try {
+                job::Job lj = job::load_job(ls.job.string());
+                apply_overrides(lj, ov);
+                Mesh lm = job::load_mesh(lj);
+                auto lp = job::plan_job(lj, lm);
+                ov.approve_hash = job::compute_plan_hash(lj, lm, lp);
+                ov.has_approve = true;
+            } catch (...) {
+                // Let run_job_command report validation or load failure cleanly.
+            }
             int rc = 0;
             std::string captured;
             {
@@ -1977,6 +2040,7 @@ struct BatchJob {
     fs::path job_path;
     fs::path output_dir;
     fs::path log_path;
+    std::string plan_hash;
     int threads = 1;
     int memory_budget_mb = 4096;
     long long est_mb = 0;
@@ -2189,6 +2253,7 @@ inline int batch_command(const std::string& manifest_path, const std::string& ex
                 Mesh m = job::load_mesh(j);
                 job::validate_job(j, m);
                 auto p = job::plan_job(j, m);
+                bj.plan_hash = job::compute_plan_hash(j, m, p);
                 bj.threads = p.budget.threads;
                 bj.memory_budget_mb = p.budget.memory_mb;
                 bj.est_mb = (p.peak_bytes + (1024 * 1024 - 1)) / (1024 * 1024);
@@ -2280,6 +2345,8 @@ inline int batch_command(const std::string& manifest_path, const std::string& ex
         args.push_back(bj.job_path.string());
         args.push_back("--out");
         args.push_back(bj.output_dir.string());
+        args.push_back("--approve");
+        args.push_back(bj.plan_hash);
         std::vector<char*> argv;
         for (auto& s : args) argv.push_back(const_cast<char*>(s.c_str()));
         argv.push_back(nullptr);
@@ -2496,5 +2563,143 @@ inline int batch_command(const std::string& manifest_path, const std::string& ex
     return failed_count == 0 ? 0 : 1;
 }
 #endif
+
+inline std::string find_external_tool(const char* env_var,
+                                      std::initializer_list<const char*> candidates) {
+    if (env_var) {
+        if (const char* ev = std::getenv(env_var)) {
+            std::error_code ec;
+            if (fs::exists(ev, ec)) return ev;
+        }
+    }
+    if (const char* path_env = std::getenv("PATH")) {
+        std::stringstream ss(path_env);
+        std::string dir;
+        const std::string name = *candidates.begin();
+        while (std::getline(ss, dir, ':')) {
+            if (dir.empty()) continue;
+            fs::path p = fs::path(dir) / name;
+            std::error_code ec;
+            if (fs::exists(p, ec) && !fs::is_directory(p, ec)) return p.string();
+        }
+    }
+    for (const char* cand : candidates) {
+        std::error_code ec;
+        if (cand[0] == '/' && fs::exists(cand, ec)) return cand;
+    }
+    return "";
+}
+
+inline int doctor_command(bool pretty) {
+    const std::string anvil_path = find_external_tool("ANVIL_BIN", {
+        "anvil",
+        "/Users/ajeet/Projects/Tools/anvil-mesh/target/release/anvil",
+        "/opt/homebrew/bin/anvil",
+        "/usr/local/bin/anvil"
+    });
+    const std::string gmsh_path = find_external_tool("GMSH_BIN", {
+        "gmsh",
+        "/opt/homebrew/bin/gmsh",
+        "/usr/local/bin/gmsh"
+    });
+    json::Value out = json::Value::object();
+    out.set("status", json::Value::string("ok"));
+    out.set("schema_version", json::Value::number(job::SCHEMA_VERSION));
+    out.set("cli_version", json::Value::string(registry::CLI_VERSION));
+#if defined(__APPLE__)
+    out.set("os", json::Value::string("macos"));
+#elif defined(__linux__)
+    out.set("os", json::Value::string("linux"));
+#else
+    out.set("os", json::Value::string("other"));
+#endif
+    out.set("hardware_threads", json::Value::number(runtime::hardware_threads()));
+    out.set("default_profile", json::Value::string("balanced"));
+    out.set("eigen_backend", json::Value::boolean(has_eigen_backend()));
+    out.set("anvil_found", json::Value::boolean(!anvil_path.empty()));
+    if (!anvil_path.empty()) out.set("anvil_path", json::Value::string(anvil_path));
+    out.set("gmsh_found", json::Value::boolean(!gmsh_path.empty()));
+    if (!gmsh_path.empty()) out.set("gmsh_path", json::Value::string(gmsh_path));
+    print_json(out, pretty);
+    return 0;
+}
+
+inline int help_json_command(const std::string& target, bool pretty) {
+    for (const auto& c : registry::commands()) {
+        if (c.name == target) {
+            json::Value out = json::Value::object();
+            out.set("command", json::Value::string(c.name));
+            out.set("summary", json::Value::string(c.summary));
+            json::Value pos = json::Value::array();
+            for (const auto& p : c.positionals) pos.push(json::Value::string(p));
+            out.set("positionals", std::move(pos));
+            json::Value fl = json::Value::array();
+            for (const auto& f : c.flags) fl.push(json::Value::string(f));
+            out.set("flags", std::move(fl));
+            out.set("mcp_exposed", json::Value::boolean(c.mcp_exposed));
+            print_json(out, pretty);
+            return 0;
+        }
+    }
+    job::JobFailure f{"usage_error", "unknown command '" + target + "'", "command",
+                      "run crucible capabilities for available commands", 2,
+                      {{"crucible capabilities", "list supported commands"}}};
+    print_json(job::error_json(f), pretty);
+    return 2;
+}
+
+inline int show_command(const std::string& run_arg, bool summary, bool pretty) {
+    fs::path p(run_arg);
+    if (fs::is_directory(p) && fs::exists(p / "result.json")) {
+        return result_command(run_arg, summary, pretty);
+    }
+    if (fs::is_regular_file(p) && p.filename() == "result.json") {
+        return result_command(run_arg, summary, pretty);
+    }
+    return status_command(run_arg, pretty);
+}
+
+inline int forward_anvil_command(const std::vector<std::string>& sub_args, bool pretty) {
+    const std::string anvil_path = find_external_tool("ANVIL_BIN", {
+        "anvil",
+        "/Users/ajeet/Projects/Tools/anvil-mesh/target/release/anvil",
+        "/opt/homebrew/bin/anvil",
+        "/usr/local/bin/anvil"
+    });
+    if (anvil_path.empty()) {
+        job::JobFailure f{"dependency_missing",
+                          "anvil mesher binary not found on PATH or ANVIL_BIN",
+                          "anvil",
+                          "install anvil-mesh or set ANVIL_BIN to the anvil binary",
+                          4,
+                          {{"crucible doctor", "inspect external tool availability"}}};
+        print_json(job::error_json(f), pretty);
+        return 4;
+    }
+#ifndef _WIN32
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        std::vector<std::string> argv_str;
+        argv_str.push_back(anvil_path);
+        for (const auto& a : sub_args) argv_str.push_back(a);
+        std::vector<char*> argv;
+        for (auto& s : argv_str) argv.push_back(const_cast<char*>(s.c_str()));
+        argv.push_back(nullptr);
+        execv(anvil_path.c_str(), argv.data());
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 1;
+#else
+    (void)sub_args;
+    job::JobFailure f{"not_supported", "anvil forwarding is supported on macOS and Linux only",
+                      "anvil", "invoke anvil directly", 4, {}};
+    print_json(job::error_json(f), pretty);
+    return 4;
+#endif
+}
 
 }  // namespace cli

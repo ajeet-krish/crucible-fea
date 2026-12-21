@@ -315,11 +315,15 @@ class Crucible:
         self,
         job: str,
         *,
+        approve: Optional[str] = None,
         summary: bool = False,
         check: bool = True,
         **overrides: Any,
     ) -> RunOutcome:
-        args: List[str] = ["run", job]
+        if approve is None:
+            plan_res = self.plan(job, **overrides)
+            approve = str(plan_res.get("plan_hash", ""))
+        args: List[str] = ["run", job, "--approve", approve]
         args += self._job_flags(**overrides)
         if summary:
             args.append("--summary")

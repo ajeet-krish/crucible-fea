@@ -83,6 +83,14 @@ def run_case(case: dict, tmp: str) -> dict:
     if case.get("cli_out"):
         out_dir = os.path.join(tmp, case["name"])
         cmd += ["--out", out_dir, "--overwrite"]
+        if len(cmd) >= 3 and cmd[1] == "run":
+            import subprocess as sp
+            plan_out = sp.check_output(
+                [cmd[0], "plan", cmd[2], "--out", out_dir, "--overwrite"],
+                cwd=REPO, text=True
+            )
+            ph = json.loads(plan_out)["plan_hash"]
+            cmd += ["--approve", ph]
     log_path = os.path.join(tmp, case["name"] + ".log")
     timeout = float(case.get("timeout_s", 120))
 

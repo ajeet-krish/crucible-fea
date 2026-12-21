@@ -78,6 +78,8 @@ def mcp_session(job_path, run_dir):
 
     responses = {}
     responses["tools_list"] = rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    plan_rc, plan_out = run_cli(["plan", job_path, "--out", run_dir, "--overwrite"])
+    plan_hash = json.loads(plan_out)["plan_hash"] if plan_rc == 0 else ""
     responses["run"] = rpc(
         {
             "jsonrpc": "2.0",
@@ -87,6 +89,7 @@ def mcp_session(job_path, run_dir):
                 "name": "run",
                 "arguments": {
                     "job": job_path,
+                    "approve": plan_hash,
                     "out": run_dir,
                     "overwrite": True,
                     "summary": True,
@@ -178,6 +181,8 @@ def main():
                 f,
                 indent=2,
             )
+        rc_p, out_p = run_cli(["plan", ref_job, "--out", run_dir, "--overwrite"])
+        ref_hash = json.loads(out_p)["plan_hash"] if rc_p == 0 else ""
         commands = {
             "capabilities_compact": ["capabilities"],
             "capabilities_full": ["capabilities", "--all"],
@@ -188,6 +193,8 @@ def main():
             "run_summary": [
                 "run",
                 ref_job,
+                "--approve",
+                ref_hash,
                 "--out",
                 run_dir,
                 "--overwrite",

@@ -50,7 +50,8 @@ jobs:
         run: |
           ./build/crucible capabilities > build/capabilities.json
           ./build/crucible validate examples/jobs/lug_static.json
-          ./build/crucible run examples/jobs/lug_static.json --out build/example_run --overwrite > build/example_result.json
+          PLAN_HASH=$(./build/crucible plan examples/jobs/lug_static.json --out build/example_run --overwrite | python3 -c "import json, sys; print(json.load(sys.stdin)['plan_hash'])")
+          ./build/crucible run examples/jobs/lug_static.json --approve "$PLAN_HASH" --out build/example_run --overwrite > build/example_result.json
           grep -q '"status":"ok"' build/example_result.json
           grep -q '"verdict":"verified"' build/example_result.json
           test -f build/example_run/report.md

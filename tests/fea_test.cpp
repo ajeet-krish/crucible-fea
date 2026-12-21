@@ -3685,10 +3685,22 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
         out = ss.str();
     };
 
+    auto approved_ov = [&](const std::string& jp, cli::CliOverrides ov = cli::CliOverrides{}) {
+        try {
+            job::Job j = job::load_job(jp);
+            cli::apply_overrides(j, ov);
+            Mesh m = job::load_mesh(j);
+            auto p = job::plan_job(j, m);
+            ov.approve_hash = job::compute_plan_hash(j, m, p);
+            ov.has_approve = true;
+        } catch (...) {}
+        return ov;
+    };
+
     int rc = 0;
     std::string out_a;
-    capture([&] { return cli::run_job_command((fs::path(dir) / "job.json").string(),
-                                             cli::CliOverrides{}, false); }, rc, out_a);
+    const std::string job_a = (fs::path(dir) / "job.json").string();
+    capture([&] { return cli::run_job_command(job_a, approved_ov(job_a), false); }, rc, out_a);
     EXPECT_EQ(rc, 0) << out_a;
     json::Value a = json::Value::parse(out_a);
     EXPECT_EQ(a.at("status").as_string(), "ok");
@@ -3702,6 +3714,7 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
     cli::CliOverrides ov_b;
     ov_b.has_out = true;
     ov_b.out_dir = fs::path(dir) / "runB";
+    ov_b = approved_ov(job_a, ov_b);
     int rc_b = 0;
     std::string out_b;
     capture([&] { return cli::run_job_command((fs::path(dir) / "job.json").string(), ov_b, false); },
@@ -3731,8 +3744,8 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
     write_job("fail.json", "runC", ",\"verification\":{\"residual_tolerance\":1e-30}");
     int rc_f = 0;
     std::string out_f;
-    capture([&] { return cli::run_job_command((fs::path(dir) / "fail.json").string(),
-                                             cli::CliOverrides{}, false); }, rc_f, out_f);
+    const std::string job_f = (fs::path(dir) / "fail.json").string();
+    capture([&] { return cli::run_job_command(job_f, approved_ov(job_f), false); }, rc_f, out_f);
     EXPECT_EQ(rc_f, 8) << out_f;
     json::Value fjson = json::Value::parse(out_f);
     EXPECT_EQ(fjson.at("status").as_string(), "error");
@@ -3760,6 +3773,16 @@ TEST(CliEndToEndTest, VerifiedRunIsDeterministicAndVerificationFailureIsFailClos
 static std::pair<int, std::string> run_cli_job_capture(const std::string& job_path,
                                                        cli::CliOverrides ov = cli::CliOverrides{},
                                                        bool summary = false) {
+    if (!ov.has_approve) {
+        try {
+            job::Job j = job::load_job(job_path);
+            cli::apply_overrides(j, ov);
+            Mesh m = job::load_mesh(j);
+            auto p = job::plan_job(j, m);
+            ov.approve_hash = job::compute_plan_hash(j, m, p);
+            ov.has_approve = true;
+        } catch (...) {}
+    }
     std::ostringstream ss;
     std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
     int rc = 0;
@@ -5055,6 +5078,14 @@ TEST(StatusAndDiagnosticsTest, RunWritesStatusProgressAndPhaseTimings) {
     ov.has_out = true;
     ov.out_dir = fs::path(dir) / "run_ok";
     ov.overwrite = true;
+    {
+        job::Job j = job::load_job((fs::path(dir) / "job.json").string());
+        cli::apply_overrides(j, ov);
+        Mesh m = job::load_mesh(j);
+        auto p = job::plan_job(j, m);
+        ov.approve_hash = job::compute_plan_hash(j, m, p);
+        ov.has_approve = true;
+    }
     std::ostringstream out, err;
     {
         std::streambuf* old_out = std::cout.rdbuf(out.rdbuf());
@@ -5537,6 +5568,128 @@ TEST(ExternalBackendTest, AvailableExternalBackendsSolveSpdSystem) {
     }
     if (exercised == 0) {
         GTEST_SKIP() << "no optional external solver backend built in this configuration";
+    }
+}
+
+TEST(SimContractV2Test, ApprovalGateAndIdempotentReuse) {
+    namespace fs = std::filesystem;
+    std::string src = CRUCIBLE_SOURCE_DIR;
+    const std::string job_path = src + "/examples/jobs/lug_static.json";
+    const fs::path out_dir = fs::temp_directory_path() / "crucible_p1a_approval_test";
+    fs::remove_all(out_dir);
+
+    cli::CliOverrides ov;
+    ov.has_out = true;
+    ov.out_dir = out_dir;
+
+    std::string plan_out;
+    {
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int prc = cli::plan_command(job_path, ov, false);
+        std::cout.rdbuf(old);
+        ASSERT_EQ(prc, 0);
+        plan_out = ss.str();
+    }
+    json::Value pj = json::Value::parse(plan_out);
+    ASSERT_TRUE(pj.contains("plan_hash"));
+    ASSERT_TRUE(pj.contains("assumptions"));
+    ASSERT_TRUE(pj.contains("confirmations_needed"));
+    ASSERT_TRUE(pj.contains("next"));
+    const std::string ph = pj.at("plan_hash").as_string();
+    EXPECT_EQ(ph.size(), 64u);
+
+    // 1. Missing --approve -> exit 4 approval_required with error.next
+    {
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::run_job_command(job_path, ov, false, true);
+        std::cout.rdbuf(old);
+        EXPECT_EQ(rc, 4);
+        json::Value ev = json::Value::parse(ss.str());
+        EXPECT_EQ(ev.at("error").at("code").as_string(), "approval_required");
+        EXPECT_TRUE(ev.at("error").contains("next"));
+    }
+
+    // 2. Wrong --approve -> exit 4 approval_mismatch
+    {
+        cli::CliOverrides bad = ov;
+        bad.has_approve = true;
+        bad.approve_hash = "deadbeef";
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::run_job_command(job_path, bad, false, true);
+        std::cout.rdbuf(old);
+        EXPECT_EQ(rc, 4);
+        json::Value ev = json::Value::parse(ss.str());
+        EXPECT_EQ(ev.at("error").at("code").as_string(), "approval_mismatch");
+    }
+
+    // 3. Exact --approve -> exit 0, reused == false
+    {
+        cli::CliOverrides ok = ov;
+        ok.has_approve = true;
+        ok.approve_hash = ph;
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::run_job_command(job_path, ok, false, true);
+        std::cout.rdbuf(old);
+        ASSERT_EQ(rc, 0) << ss.str();
+        json::Value rv = json::Value::parse(ss.str());
+        EXPECT_EQ(rv.at("verdict").as_string(), "verified");
+        EXPECT_EQ(rv.at("plan_hash").as_string(), ph);
+        EXPECT_FALSE(rv.at("reused").as_bool());
+    }
+
+    // 4. Repeat exact --approve -> exit 0, reused == true
+    {
+        cli::CliOverrides ok = ov;
+        ok.has_approve = true;
+        ok.approve_hash = ph;
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::run_job_command(job_path, ok, false, true);
+        std::cout.rdbuf(old);
+        ASSERT_EQ(rc, 0) << ss.str();
+        json::Value rv = json::Value::parse(ss.str());
+        EXPECT_TRUE(rv.at("reused").as_bool());
+    }
+
+    // 5. show_command on completed run
+    {
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::show_command(out_dir.string(), true, false);
+        std::cout.rdbuf(old);
+        EXPECT_EQ(rc, 0);
+        json::Value sv = json::Value::parse(ss.str());
+        EXPECT_EQ(sv.at("verdict").as_string(), "verified");
+    }
+
+    fs::remove_all(out_dir);
+}
+
+TEST(SimContractV2Test, DoctorAndHelpJson) {
+    {
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::doctor_command(false);
+        std::cout.rdbuf(old);
+        EXPECT_EQ(rc, 0);
+        json::Value d = json::Value::parse(ss.str());
+        EXPECT_EQ(d.at("status").as_string(), "ok");
+        EXPECT_TRUE(d.contains("hardware_threads"));
+        EXPECT_TRUE(d.contains("anvil_found"));
+    }
+    {
+        std::ostringstream ss;
+        std::streambuf* old = std::cout.rdbuf(ss.rdbuf());
+        int rc = cli::help_json_command("plan", false);
+        std::cout.rdbuf(old);
+        EXPECT_EQ(rc, 0);
+        json::Value h = json::Value::parse(ss.str());
+        EXPECT_EQ(h.at("command").as_string(), "plan");
+        EXPECT_TRUE(h.contains("flags"));
     }
 }
 

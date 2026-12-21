@@ -155,9 +155,19 @@ inline const std::vector<CommandCapability>& commands() {
         {"plan", "Estimate cost, solver and budget verdict", {"job"},
          {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--pretty"}, true},
         {"run", "Run a job with verification, explanation, plots and report", {"job"},
-         {"--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--summary", "--pretty"}, true},
+         {"--approve", "--out", "--overwrite", "--force-budget", "--experimental", "--profile", "--threads", "--memory-mb", "--timeout-s", "--summary", "--pretty"}, true},
         {"result", "Read a result manifest and flag provenance drift", {"run"},
          {"--summary", "--pretty"}, true},
+        {"show", "Query live status or completed run summary", {"run"},
+         {"--summary", "--pretty"}, false},
+        {"doctor", "Inspect host threads, backends, and external tools", {},
+         {"--pretty"}, false},
+        {"geometry", "Inspect CAD/mesh geometry via external anvil mesher", {"subcommand"},
+         {"--pretty"}, false},
+        {"mesh", "Generate meshes from CAD specs via external anvil mesher", {"subcommand"},
+         {"--approve", "--out", "--force", "--pretty"}, false},
+        {"help", "Machine-readable command flags and summary", {"command"},
+         {"--json", "--pretty"}, false},
         {"check", "Evaluate acceptance criteria from a run result", {"run"}, {"--pretty"}, false},
         {"convergence", "Run a convergence study and GCI over a job manifest", {"manifest"},
          {"--pretty"}, false},
@@ -168,6 +178,7 @@ inline const std::vector<CommandCapability>& commands() {
         {"vv", "List validated scope packs and benchmarks or run built-in V&V benchmarks", {},
          {"--run", "--pretty"}, false},
         {"batch", "Run multiple job processes under shared thread and memory budgets", {"manifest"}, {"--pretty"}, false},
+        {"sweep", "Alias for batch under sim-contract-v2", {"manifest"}, {"--pretty"}, false},
         {"mcp", "Run the generated stdio MCP wrapper over the same contract", {}, {}, false},
         {"list", "List built-in benchmark drivers", {}, {}, false},
         {"bench", "Run a built-in benchmark driver", {"name"}, {}, false}
@@ -180,7 +191,8 @@ inline const std::vector<std::string>& error_codes() {
         "usage_error", "schema_error", "validation_error", "resource_error",
         "verification_failed", "solver_error", "io_error", "output_exists",
         "mesh_error", "internal_error", "not_supported", "cancelled", "timeout",
-        "memory_budget_exceeded", "drift_detected"
+        "memory_budget_exceeded", "drift_detected",
+        "approval_required", "approval_mismatch", "dependency_missing"
     };
     return v;
 }
@@ -279,8 +291,10 @@ inline json::Value capabilities_json(bool has_eigen, int hardware_threads, bool 
         json::Value cj = json::Value::object();
         cj.set("name", json::Value::string(c.name));
         cj.set("summary", json::Value::string(c.summary));
-        cj.set("positionals", string_array(c.positionals));
-        cj.set("flags", string_array(c.flags));
+        if (!compact) {
+            cj.set("positionals", string_array(c.positionals));
+            cj.set("flags", string_array(c.flags));
+        }
         cj.set("mcp_exposed", json::Value::boolean(c.mcp_exposed));
         cmds.push(std::move(cj));
     }

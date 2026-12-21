@@ -18,7 +18,7 @@ Do not call solver drivers directly.
   adds a validating starter `job_template`, sorted selectors and analysis
   options so a first job needs no guessed field or set name.
 - Workflow: `capabilities` -> `inspect <mesh>` -> write `job.json` ->
-  `validate` -> `plan` -> `run <job> --summary` -> optional
+  `validate` -> `plan` -> `run <job> --approve <plan_hash> --summary` -> optional
   `result <run_dir> --summary` -> `report <run_dir>`. `run --summary` prints a
   compact evidence summary; the full manifest is always in `result.json`.
 - Every contract command prints compact JSON. Add `--pretty` only for humans.

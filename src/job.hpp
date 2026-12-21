@@ -8,6 +8,7 @@
 #include "thermal_3d.hpp"
 #include "vtk_export.hpp"
 #include "json.hpp"
+#include "hash.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -30,12 +31,18 @@ namespace job {
 inline constexpr int SCHEMA_VERSION = 1;
 inline constexpr const char* CLI_VERSION = "1.0.0";
 
+struct NextCommand {
+    std::string cmd;
+    std::string why;
+};
+
 struct JobFailure {
     std::string code;      // schema_error, validation_error, resource_error, io_error, solver_error
     std::string message;
     std::string field;
     std::string hint;
     int exit_code = 4;
+    std::vector<NextCommand> next;
 };
 
 struct JobException : std::runtime_error {
@@ -46,13 +53,15 @@ struct JobException : std::runtime_error {
 
 [[noreturn]] inline void fail(int exit_code, const std::string& code,
                               const std::string& field, const std::string& message,
-                              const std::string& hint = "") {
+                              const std::string& hint = "",
+                              std::vector<NextCommand> next = {}) {
     JobFailure f;
     f.code = code;
     f.message = message;
     f.field = field;
     f.hint = hint;
     f.exit_code = exit_code;
+    f.next = std::move(next);
     throw JobException(f);
 }
 
@@ -64,6 +73,17 @@ inline json::Value error_json(const JobFailure& f) {
     err.set("message", json::Value::string(f.message));
     if (!f.field.empty()) err.set("field", json::Value::string(f.field));
     if (!f.hint.empty()) err.set("hint", json::Value::string(f.hint));
+    err.set("exit_code", json::Value::number(f.exit_code));
+    if (!f.next.empty()) {
+        json::Value nx = json::Value::array();
+        for (const auto& item : f.next) {
+            json::Value o = json::Value::object();
+            o.set("cmd", json::Value::string(item.cmd));
+            o.set("why", json::Value::string(item.why));
+            nx.push(std::move(o));
+        }
+        err.set("next", std::move(nx));
+    }
     out.set("error", std::move(err));
     return out;
 }
@@ -1645,10 +1665,39 @@ inline Plan plan_job(const Job& j, const Mesh& m) {
     return p;
 }
 
+inline std::string compute_plan_hash(const Job& j, const Mesh& m, const Plan& p) {
+    std::string job_sha = j.name;
+    if (std::filesystem::exists(j.path)) hashutil::sha256_file(j.path.string(), job_sha);
+    std::string mesh_sha = std::to_string(m.num_nodes()) + ":" + std::to_string(p.est.elements);
+    if (!j.mesh_path.empty() && std::filesystem::exists(j.mesh_path))
+        hashutil::sha256_file(j.mesh_path.string(), mesh_sha);
+    std::string out_norm = j.output_dir.lexically_normal().string();
+    json::Value canon = json::Value::object();
+    canon.set("schema_version", json::Value::number(SCHEMA_VERSION));
+    canon.set("job_sha256", json::Value::string(job_sha));
+    canon.set("mesh_sha256", json::Value::string(mesh_sha));
+    canon.set("analysis", json::Value::string(j.analysis));
+    canon.set("units", json::Value::string(j.unit_system));
+    canon.set("solver", json::Value::string(resources::solver_name(p.solver)));
+    canon.set("solver_backend", json::Value::string(j.solver_backend));
+    canon.set("output_dir", json::Value::string(out_norm));
+    canon.set("overwrite", json::Value::boolean(j.overwrite));
+    canon.set("force_budget", json::Value::boolean(j.force_budget));
+    canon.set("profile", json::Value::string(runtime::profile_name(p.budget.profile)));
+    canon.set("threads", json::Value::number(p.budget.threads));
+    canon.set("memory_mb", json::Value::number(p.budget.memory_mb));
+    canon.set("timeout_s", json::Value::number(p.budget.wall_timeout_s));
+    hashutil::Sha256 h;
+    h.update(canon.dump(false));
+    return h.hex();
+}
+
 inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
+    const std::string ph = compute_plan_hash(j, m, p);
     json::Value out = json::Value::object();
     out.set("status", json::Value::string("ok"));
     out.set("schema_version", json::Value::number(SCHEMA_VERSION));
+    out.set("plan_hash", json::Value::string(ph));
     out.set("name", json::Value::string(j.name));
     out.set("analysis", json::Value::string(j.analysis));
     if (const auto* cap = registry::find_analysis(j.analysis)) {
@@ -1700,6 +1749,64 @@ inline json::Value plan_json(const Job& j, const Mesh& m, const Plan& p) {
     if (!p.explain.empty()) budget.set("explain", json::Value::string(p.explain));
     out.set("budget", std::move(budget));
     out.set("output_dir", json::Value::string(j.output_dir.string()));
+
+    json::Value assumptions = json::Value::array();
+    {
+        json::Value a1 = json::Value::object();
+        a1.set("id", json::Value::string("units_system"));
+        a1.set("field", json::Value::string("units"));
+        a1.set("value", json::Value::string(j.unit_system));
+        a1.set("basis", json::Value::string(j.unit_system == "SI" ? "canonical SI or default" : "declared job.units converted to SI"));
+        assumptions.push(std::move(a1));
+
+        json::Value a2 = json::Value::object();
+        a2.set("id", json::Value::string("solver_policy"));
+        a2.set("field", json::Value::string("solver"));
+        a2.set("value", json::Value::string(resources::solver_name(p.solver)));
+        a2.set("basis", json::Value::string("shared plan/runtime solver selection"));
+        assumptions.push(std::move(a2));
+    }
+    out.set("assumptions", std::move(assumptions));
+
+    json::Value confirmations = json::Value::array();
+    if (!j.has_acceptance) {
+        json::Value c = json::Value::object();
+        c.set("id", json::Value::string("confirm_acceptance_criteria"));
+        c.set("severity", json::Value::string("advisory"));
+        c.set("question", json::Value::string("No acceptance_criteria specified; run will be descriptive only (outcome: unknown). Confirm if a max displacement, stress, or frequency limit is required."));
+        json::Value opts = json::Value::array();
+        opts.push(json::Value::string("proceed descriptive"));
+        opts.push(json::Value::string("add acceptance_criteria to job"));
+        c.set("options", std::move(opts));
+        c.set("default_if_unanswered", json::Value::string("descriptive only"));
+        confirmations.push(std::move(c));
+    }
+    if (j.force_budget) {
+        json::Value c = json::Value::object();
+        c.set("id", json::Value::string("confirm_over_budget"));
+        c.set("severity", json::Value::string("recommended"));
+        c.set("question", json::Value::string("Estimated memory exceeds budget; force_budget is enabled. Confirm proceeding."));
+        json::Value opts = json::Value::array();
+        opts.push(json::Value::string("approve force_budget"));
+        opts.push(json::Value::string("switch to cg or lower mesh size"));
+        c.set("options", std::move(opts));
+        c.set("default_if_unanswered", json::Value::string("force_budget"));
+        confirmations.push(std::move(c));
+    }
+    out.set("confirmations_needed", std::move(confirmations));
+
+    json::Value next = json::Value::array();
+    {
+        json::Value n = json::Value::object();
+        std::string cmd = "crucible run " + j.path.string() + " --approve " + ph;
+        if (j.overwrite) cmd += " --overwrite";
+        if (j.force_budget) cmd += " --force-budget";
+        cmd += " --out " + j.output_dir.string() + " --summary";
+        n.set("cmd", json::Value::string(cmd));
+        n.set("why", json::Value::string("execute approved simulation"));
+        next.push(std::move(n));
+    }
+    out.set("next", std::move(next));
     return out;
 }
 

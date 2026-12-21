@@ -133,6 +133,15 @@ crucible_output crucible_run(const char* job_path) {
     auto token = std::make_shared<runtime::CancellationToken>();
     ActiveTokenGuard guard(token);
     cli::CliOverrides ov;
+    try {
+        job::Job j = job::load_job(path);
+        Mesh m = job::load_mesh(j);
+        auto p = job::plan_job(j, m);
+        ov.approve_hash = job::compute_plan_hash(j, m, p);
+        ov.has_approve = true;
+    } catch (...) {
+        // Let run_job_command emit structured load/validation error.
+    }
     return capture_json([&] {
         return cli::run_job_command(path, ov, false, false, "crucible", token.get());
     });

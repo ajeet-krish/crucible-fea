@@ -62,11 +62,17 @@ the run directory. `--pretty` is for humans and costs more tokens.
    ```sh
    build/crucible validate my_job.json
    build/crucible plan my_job.json
-   build/crucible run my_job.json --summary
+   build/crucible run my_job.json --approve <plan_hash> --summary
    build/crucible result runs/<name> --summary
+   build/crucible show runs/<name> --summary
    build/crucible check runs/<name>
    build/crucible report runs/<name>
    ```
+
+   Additional `sim-contract-v2` commands: `crucible doctor`,
+   `crucible help <command> --json`, `crucible sweep <manifest.json>`,
+   `crucible geometry inspect <file>`, and `crucible mesh generate <spec.json>`
+   (delegating CAD/mesh operations to the external `anvil` CLI).
 
    `capabilities` is compact by default and about 2.1k tokens; add
    `--all` for the full registry including tool schemas, or
@@ -313,9 +319,9 @@ Error codes are listed by `capabilities.error_codes`: `usage_error`,
 `schema_error`, `validation_error`, `resource_error`, `verification_failed`,
 `solver_error`, `io_error`, `output_exists`, `mesh_error`, `internal_error`,
 `not_supported`, `cancelled`, `timeout`, `memory_budget_exceeded`,
-`drift_detected`.
+`drift_detected`, `approval_required`, `approval_mismatch`, `dependency_missing`.
 
-Errors are `{"status":"error","error":{"code","message","field","hint"}}`.
+Errors are `{"status":"error","error":{"code","message","field","hint","exit_code","next":[{"cmd","why"}]}}`.
 The `hint` names the next action, for example available physical sets, valid
 bounds for a field, or the remedy for a failed check.
 
